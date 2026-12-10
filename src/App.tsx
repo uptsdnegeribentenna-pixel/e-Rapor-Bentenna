@@ -359,22 +359,24 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      {appMode === 'gateway' ? (
-        <LocalhostGatewayView onOpenCloudWorkspace={() => setAppMode('cloud')} />
-      ) : (
-        <FirebaseProvider>
-          <div className="no-print bg-white border-b border-slate-200 px-4 py-2 flex justify-end">
-            <button
-              type="button"
-              onClick={() => setAppMode('gateway')}
-              className="text-xs font-semibold text-teal-700 hover:text-teal-800"
-            >
-              ← Kembali ke Portal e-Rapor Localhost
-            </button>
-          </div>
-          <RaporWorkspace onBackToGateway={() => setAppMode('gateway')} />
-        </FirebaseProvider>
-      )}
+      <FirebaseProvider>
+        {appMode === 'gateway' ? (
+          <LocalhostGatewayView onOpenCloudWorkspace={() => setAppMode('cloud')} />
+        ) : (
+          <>
+            <div className="no-print bg-white border-b border-slate-200 px-4 py-2 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setAppMode('gateway')}
+                className="text-xs font-semibold text-teal-700 hover:text-teal-800"
+              >
+                ← Kembali ke Portal e-Rapor Localhost
+              </button>
+            </div>
+            <RaporWorkspace onBackToGateway={() => setAppMode('gateway')} />
+          </>
+        )}
+      </FirebaseProvider>
     </ErrorBoundary>
   );
 }

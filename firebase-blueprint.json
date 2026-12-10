@@ -272,6 +272,19 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "GatewayPublic": {
+      "title": "GatewayPublic",
+      "description": "Publicly readable portal status and active tunnel URL for connecting teachers to the school Admin localhost server.",
+      "type": "object",
+      "properties": {
+        "schoolName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "localPort": { "type": "number" },
+        "activeUrl": { "type": "string", "minLength": 0, "maxLength": 220 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolName", "localPort", "activeUrl", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -318,6 +331,10 @@
     "/reportSummaries/{summaryId}": {
       "schema": { "$ref": "#/entities/ReportSummary" },
       "description": "Attendance, extracurriculars, P5/character notes, and promotion decision per student."
+    },
+    "/gatewayPublic/{configId}": {
+      "schema": { "$ref": "#/entities/GatewayPublic" },
+      "description": "Public gateway portal config and active tunnel URL managed by the school admin."
     }
   }
 }

@@ -9,6 +9,7 @@ import {
   Globe,
   KeyRound,
   Laptop,
+  LogOut,
   PowerOff,
   RefreshCw,
   Share2,
@@ -16,6 +17,11 @@ import {
   Terminal,
   WifiOff,
 } from 'lucide-react';
+import { doc, getDoc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { db } from '../firebase';
+import { useFirebase } from '../contexts/FirebaseContext';
+import { buildStandaloneWindowsLauncher, isValidPublicHttpsUrl } from '../lib/gatewayLauncher';
+import { clampText } from '../lib/validation';
 import { SchoolEmblem } from './SchoolEmblem';
 
 export interface GatewayStatusResponse {
@@ -30,17 +36,38 @@ export interface GatewayStatusResponse {
   updatedAt: string | null;
 }
 
+interface FirestoreGatewayDoc {
+  schoolName?: string;
+  localPort?: number;
+  activeUrl?: string;
+}
+
 interface LocalhostGatewayViewProps {
   onOpenCloudWorkspace: () => void;
 }
 
+const DEFAULT_GATEWAY_STATUS: GatewayStatusResponse = {
+  adminClaimed: false,
+  envPasscodeActive: false,
+  schoolName: 'UPT SD Negeri Bentenna',
+  localPort: 8535,
+  activeUrl: null,
+  online: false,
+  hasLauncher: false,
+  lastHeartbeatAt: null,
+  updatedAt: null,
+};
+
 export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayViewProps) {
+  const { user, authReady, isAdmin, authError, signInWithGoogle, logout } = useFirebase();
+
   const [viewMode, setViewMode] = useState<'portal' | 'admin'>('portal');
+  const [backendMode, setBackendMode] = useState<'detecting' | 'express' | 'firestore'>('detecting');
   const [status, setStatus] = useState<GatewayStatusResponse | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Admin auth token held strictly in memory (never localStorage)
+  // Express-mode admin auth token held strictly in memory (never localStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [claimSchoolName, setClaimSchoolName] = useState('UPT SD Negeri Bentenna');
@@ -59,34 +86,103 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
   const [copiedPortalUrl, setCopiedPortalUrl] = useState(false);
   const [copiedWa, setCopiedWa] = useState(false);
   const [copiedManualCmd, setCopiedManualCmd] = useState(false);
+  const [copiedHost, setCopiedHost] = useState(false);
 
   const portalUrl = typeof window !== 'undefined' ? window.location.origin : '';
 
-  const fetchStatus = useCallback(async (isManual = false) => {
-    if (isManual) setRefreshing(true);
-    try {
-      const res = await fetch('/api/gateway/status');
-      if (!res.ok) return;
-      const data = (await res.json()) as GatewayStatusResponse;
-      setStatus(data);
-      setEditSchoolName((prev) => prev || data.schoolName);
-      setEditPort((prev) => prev || data.localPort);
-      setManualUrlInput((prev) => prev || data.activeUrl || '');
-    } catch {
-      // Network transient
-    } finally {
-      setLoadingStatus(false);
-      if (isManual) setRefreshing(false);
-    }
+  const applyFirestoreSnapshot = useCallback((raw: FirestoreGatewayDoc | undefined) => {
+    const cleanUrl =
+      raw?.activeUrl && isValidPublicHttpsUrl(raw.activeUrl) ? raw.activeUrl.trim() : null;
+    const nextPort =
+      typeof raw?.localPort === 'number' &&
+      Number.isInteger(raw.localPort) &&
+      raw.localPort >= 80 &&
+      raw.localPort <= 65535
+        ? raw.localPort
+        : 8535;
+    const nextSchool =
+      typeof raw?.schoolName === 'string' && raw.schoolName.trim().length >= 2
+        ? raw.schoolName.trim()
+        : 'UPT SD Negeri Bentenna';
+
+    setStatus({
+      adminClaimed: true,
+      envPasscodeActive: false,
+      schoolName: nextSchool,
+      localPort: nextPort,
+      activeUrl: cleanUrl,
+      online: Boolean(cleanUrl),
+      hasLauncher: true,
+      lastHeartbeatAt: null,
+      updatedAt: null,
+    });
+    setEditSchoolName((prev) => prev || nextSchool);
+    setEditPort((prev) => prev || nextPort);
+    setManualUrlInput((prev) => prev || cleanUrl || '');
   }, []);
+
+  const fetchStatus = useCallback(
+    async (isManual = false) => {
+      if (isManual) setRefreshing(true);
+      try {
+        const res = await fetch('/api/gateway/status');
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
+          const data = (await res.json()) as GatewayStatusResponse;
+          setBackendMode('express');
+          setStatus(data);
+          setEditSchoolName((prev) => prev || data.schoolName);
+          setEditPort((prev) => prev || data.localPort);
+          setManualUrlInput((prev) => prev || data.activeUrl || '');
+          return;
+        }
+
+        // Static / Vercel hosting where Express /api/gateway/* does not exist
+        setBackendMode('firestore');
+        const snap = await getDoc(doc(db, 'gatewayPublic', 'main'));
+        applyFirestoreSnapshot(snap.exists() ? (snap.data() as FirestoreGatewayDoc) : undefined);
+      } catch {
+        // Fallback to Firestore if backend route is unreachable
+        try {
+          setBackendMode('firestore');
+          const snap = await getDoc(doc(db, 'gatewayPublic', 'main'));
+          applyFirestoreSnapshot(snap.exists() ? (snap.data() as FirestoreGatewayDoc) : undefined);
+        } catch {
+          setStatus((prev) => prev ?? DEFAULT_GATEWAY_STATUS);
+        }
+      } finally {
+        setLoadingStatus(false);
+        if (isManual) setRefreshing(false);
+      }
+    },
+    [applyFirestoreSnapshot],
+  );
 
   useEffect(() => {
     void fetchStatus(false);
-    const timer = setInterval(() => {
-      void fetchStatus(false);
-    }, 20_000);
-    return () => clearInterval(timer);
   }, [fetchStatus]);
+
+  useEffect(() => {
+    if (backendMode === 'express') {
+      const timer = setInterval(() => {
+        void fetchStatus(false);
+      }, 20_000);
+      return () => clearInterval(timer);
+    }
+    if (backendMode === 'firestore') {
+      const unsub = onSnapshot(
+        doc(db, 'gatewayPublic', 'main'),
+        (snap) => {
+          applyFirestoreSnapshot(snap.exists() ? (snap.data() as FirestoreGatewayDoc) : undefined);
+        },
+        () => {
+          // Ignore snapshot transient error
+        },
+      );
+      return unsub;
+    }
+    return undefined;
+  }, [backendMode, fetchStatus, applyFirestoreSnapshot]);
 
   async function handleCopyPortalUrl() {
     try {
@@ -182,13 +278,55 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
     }
   }
 
+  async function writeFirestoreGateway(params: {
+    schoolName: string;
+    localPort: number;
+    activeUrl: string;
+  }) {
+    if (!user) {
+      throw new Error('Silakan masuk dengan akun Google Admin terlebih dahulu.');
+    }
+    const cleanSchool = clampText(params.schoolName, 140);
+    if (cleanSchool.length < 2) {
+      throw new Error('Nama sekolah minimal 2 karakter.');
+    }
+    const portNum = Math.round(Number(params.localPort));
+    if (!Number.isInteger(portNum) || portNum < 80 || portNum > 65535) {
+      throw new Error('Nomor port lokal harus antara 80 sampai 65535.');
+    }
+    const cleanUrl = params.activeUrl.trim().replace(/\/+$/, '');
+    if (cleanUrl && !isValidPublicHttpsUrl(cleanUrl)) {
+      throw new Error(
+        'URL tunnel harus menggunakan HTTPS publik yang valid (contoh: https://nama-tunnel.trycloudflare.com).',
+      );
+    }
+
+    await setDoc(doc(db, 'gatewayPublic', 'main'), {
+      schoolName: cleanSchool,
+      localPort: portNum,
+      activeUrl: cleanUrl,
+      updatedBy: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
   async function handleSaveSettings(e: React.FormEvent) {
     e.preventDefault();
-    if (!adminToken) return;
     setBusyAction(true);
     setActionErr(null);
     setActionMsg(null);
     try {
+      if (backendMode === 'firestore') {
+        await writeFirestoreGateway({
+          schoolName: editSchoolName,
+          localPort: editPort,
+          activeUrl: status?.activeUrl || '',
+        });
+        setActionMsg('Pengaturan nama sekolah dan port lokal berhasil disimpan ke cloud.');
+        return;
+      }
+
+      if (!adminToken) return;
       const res = await fetch('/api/gateway/settings', {
         method: 'POST',
         headers: {
@@ -208,8 +346,7 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
       setActionMsg('Pengaturan nama sekolah dan port lokal berhasil disimpan.');
       await fetchStatus(false);
     } catch (err) {
-      const detail = err instanceof Error ? ` (${err.message})` : '';
-      setActionErr(`Gagal terhubung ke server${detail}.`);
+      setActionErr(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.');
     } finally {
       setBusyAction(false);
     }
@@ -228,11 +365,28 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
   }
 
   async function handleDownloadLauncher(kind: 'bat' | 'ps1' = 'bat') {
-    if (!adminToken) return;
     setBusyAction(true);
     setActionErr(null);
     setActionMsg(null);
     try {
+      if (backendMode === 'firestore') {
+        const port = status?.localPort ?? editPort;
+        const generated = buildStandaloneWindowsLauncher(port);
+        if (kind === 'ps1') {
+          triggerFileDownload(generated.psName, generated.psContent, 'text/plain;charset=utf-8');
+          setActionMsg(
+            `Skrip ${generated.psName} diunduh. Klik kanan -> "Run with PowerShell", lalu tempel (Ctrl+V) URL yang muncul ke Langkah 03.`,
+          );
+        } else {
+          triggerFileDownload(generated.batName, generated.batContent, 'application/x-bat');
+          setActionMsg(
+            `File ${generated.batName} diunduh. Jalankan di laptop admin, lalu tempel (Ctrl+V) alamat https://... yang muncul ke Langkah 03 di bawah.`,
+          );
+        }
+        return;
+      }
+
+      if (!adminToken) return;
       const res = await fetch('/api/gateway/create-launcher', {
         method: 'POST',
         headers: {
@@ -284,11 +438,26 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
   }
 
   async function handleManualUrl(nextUrl: string | null) {
-    if (!adminToken) return;
     setBusyAction(true);
     setActionErr(null);
     setActionMsg(null);
     try {
+      if (backendMode === 'firestore') {
+        await writeFirestoreGateway({
+          schoolName: editSchoolName || status?.schoolName || 'UPT SD Negeri Bentenna',
+          localPort: editPort || status?.localPort || 8535,
+          activeUrl: nextUrl || '',
+        });
+        if (!nextUrl) {
+          setManualUrlInput('');
+          setActionMsg('Akses publik e-Rapor dimatikan (Offline).');
+        } else {
+          setActionMsg('URL koneksi e-Rapor berhasil disimpan dan langsung aktif untuk guru.');
+        }
+        return;
+      }
+
+      if (!adminToken) return;
       const res = await fetch('/api/gateway/manual-url', {
         method: 'POST',
         headers: {
@@ -310,8 +479,7 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
       }
       await fetchStatus(false);
     } catch (err) {
-      const detail = err instanceof Error ? ` (${err.message})` : '';
-      setActionErr(`Gagal terhubung ke server${detail}.`);
+      setActionErr(err instanceof Error ? err.message : 'Gagal memperbarui URL tunnel.');
     } finally {
       setBusyAction(false);
     }
@@ -319,6 +487,8 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
 
   const safeActiveUrl =
     status?.activeUrl && status.activeUrl.startsWith('https://') ? status.activeUrl : null;
+  const isAdminAuthenticated =
+    backendMode === 'firestore' ? Boolean(user && isAdmin) : Boolean(adminToken);
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
@@ -552,18 +722,126 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
         ) : (
           /* ADMIN PANEL VIEW */
           <div className="max-w-3xl mx-auto space-y-6">
-            <div>
-              <p className="text-xs font-medium text-slate-500">
-                Pengaturan Laptop Admin · Port Lokal {status?.localPort ?? 8535}
-              </p>
-              <h1 className="text-2xl font-bold text-slate-900 mt-1">
-                Hubungkan e-Rapor Localhost ke Portal Online
-              </h1>
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <p className="text-xs font-medium text-slate-500">
+                  Pengaturan Laptop Admin · Port Lokal {status?.localPort ?? 8535}
+                </p>
+                <h1 className="text-2xl font-bold text-slate-900 mt-1">
+                  Hubungkan e-Rapor Localhost ke Portal Online
+                </h1>
+              </div>
+
+              {isAdminAuthenticated && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (backendMode === 'firestore') {
+                      void logout();
+                    } else {
+                      setAdminToken(null);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-medium rounded-lg whitespace-nowrap shrink-0"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Keluar Panel Admin
+                </button>
+              )}
             </div>
 
-            {!adminToken ? (
-              status && !status.adminClaimed && !status.envPasscodeActive ? (
-                /* First-run Admin PIN claim form */
+            {!isAdminAuthenticated ? (
+              backendMode === 'detecting' ? (
+                <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-500">
+                  Memeriksa koneksi server portal...
+                </div>
+              ) : backendMode === 'firestore' ? (
+                /* Static-hosting / Vercel Google Admin Auth Card */
+                <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5 max-w-xl">
+                  <div className="flex items-start gap-3 pb-4 border-b border-slate-200">
+                    <KeyRound className="w-5 h-5 text-teal-700 shrink-0 mt-0.5" />
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900">
+                        Masuk Panel Admin Sekolah (Mode Cloud)
+                      </h2>
+                      <p className="text-sm text-slate-600 mt-1 leading-relaxed">
+                        Portal ini aktif di hosting statis (tanpa server Node latar belakang). Masuk
+                        menggunakan akun Google Admin Sekolah untuk menyimpan pengaturan port dan
+                        tautan tunnel aktif untuk guru.
+                      </p>
+                    </div>
+                  </div>
+
+                  {user && !isAdmin && (
+                    <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-sm text-rose-800 space-y-2">
+                      <p>
+                        Akun <strong>{user.email}</strong> tidak terdaftar sebagai Admin Sekolah.
+                        Silakan keluar lalu masuk menggunakan akun operator sekolah.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void logout()}
+                        className="px-3 py-1.5 bg-white border border-rose-300 text-rose-800 text-xs font-semibold rounded-md"
+                      >
+                        Ganti Akun Google
+                      </button>
+                    </div>
+                  )}
+
+                  {authError &&
+                    (authError.startsWith('UNAUTHORIZED_DOMAIN::') ? (
+                      <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-950 space-y-2.5">
+                        <p className="font-semibold">
+                          Domain ini belum diizinkan di Firebase Authentication
+                        </p>
+                        <p className="text-xs text-amber-900 leading-relaxed">
+                          Buka Firebase Console &rarr; <strong>Authentication</strong> &rarr;{' '}
+                          <strong>Settings</strong> &rarr; <strong>Authorized domains</strong>{' '}
+                          &rarr; <strong>Add domain</strong>, lalu tambahkan domain berikut:
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <code className="flex-1 px-2.5 py-1.5 bg-white border border-amber-300 rounded-md text-xs font-mono text-slate-900 truncate">
+                            {authError.replace('UNAUTHORIZED_DOMAIN::', '')}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const host = authError.replace('UNAUTHORIZED_DOMAIN::', '');
+                              await navigator.clipboard.writeText(host);
+                              setCopiedHost(true);
+                              setTimeout(() => setCopiedHost(false), 2000);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 text-white text-xs font-medium rounded-md whitespace-nowrap shrink-0"
+                          >
+                            {copiedHost ? (
+                              <Check className="w-3.5 h-3.5" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            {copiedHost ? 'Disalin' : 'Salin Domain'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-sm text-rose-800">
+                        {authError}
+                      </div>
+                    ))}
+
+                  {!user && (
+                    <button
+                      type="button"
+                      disabled={!authReady}
+                      onClick={() => void signInWithGoogle()}
+                      className="w-full inline-flex items-center justify-center gap-2 py-3 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-semibold rounded-lg transition-colors"
+                    >
+                      Masuk dengan Akun Google Admin
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              ) : status && !status.adminClaimed && !status.envPasscodeActive ? (
+                /* Express First-run Admin PIN claim form */
                 <form
                   onSubmit={handleClaimAdmin}
                   className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5"
@@ -640,7 +918,7 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
                   </button>
                 </form>
               ) : (
-                /* Standard Admin PIN Login */
+                /* Express Standard Admin PIN Login */
                 <form
                   onSubmit={handleAdminLogin}
                   className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5 max-w-md"
@@ -799,9 +1077,19 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
                       perlu akun).
                     </li>
                     <li>
-                      Portal Guru di URL tetap{' '}
-                      <code className="font-mono text-teal-800">{portalUrl}</code> akan otomatis
-                      berstatus <strong>Online</strong> dalam beberapa detik.
+                      {backendMode === 'firestore' ? (
+                        <>
+                          Alamat <code className="font-mono">https://...trycloudflare.com</code>{' '}
+                          akan otomatis tersalin ke clipboard Windows. Tempel (<kbd>Ctrl+V</kbd>) di{' '}
+                          <strong>Langkah 03</strong> lalu klik <strong>Simpan URL</strong>.
+                        </>
+                      ) : (
+                        <>
+                          Portal Guru di URL tetap{' '}
+                          <code className="font-mono text-teal-800">{portalUrl}</code> akan otomatis
+                          berstatus <strong>Online</strong> dalam beberapa detik.
+                        </>
+                      )}
                     </li>
                   </ol>
 
@@ -834,8 +1122,8 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
                       <li>
                         <strong>Windows SmartScreen:</strong> Jika muncul layar biru{' '}
                         <em>&ldquo;Windows protected your PC&rdquo;</em>, klik{' '}
-                        <strong>More info</strong> lalu pilih <strong>Run anyway</strong> (atau
-                        klik kanan file <code className="font-mono">.bat</code> &rarr;{' '}
+                        <strong>More info</strong> lalu pilih <strong>Run anyway</strong> (atau klik
+                        kanan file <code className="font-mono">.bat</code> &rarr;{' '}
                         <strong>Properties</strong> &rarr; centang <strong>Unblock</strong> &rarr;{' '}
                         <strong>OK</strong>).
                       </li>
@@ -877,11 +1165,12 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
                 <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
                   <div className="pb-3 border-b border-slate-200">
                     <h2 className="text-base font-bold text-slate-900">
-                      03. Kontrol Manual &amp; Status Koneksi
+                      03. Aktifkan URL Tunnel &amp; Status Koneksi
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Opsional: tempel URL tunnel secara manual (Ngrok / Cloudflare) atau matikan
-                      akses guru jika jam kerja sudah selesai.
+                      {backendMode === 'firestore'
+                        ? 'Tempel (Ctrl+V) URL tunnel dari jendela penghubung, lalu klik Simpan URL agar guru langsung terhubung.'
+                        : 'Opsional: tempel URL tunnel secara manual (Ngrok / Cloudflare) atau matikan akses guru jika jam kerja sudah selesai.'}
                     </p>
                   </div>
 

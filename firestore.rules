@@ -332,6 +332,17 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidGatewayPublic(data) {
+      return data.keys().hasAll(['schoolName', 'localPort', 'activeUrl', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['schoolName', 'localPort', 'activeUrl', 'updatedBy', 'updatedAt'])
+        && isValidString(data.schoolName, 2, 140)
+        && data.localPort is number && data.localPort >= 80 && data.localPort <= 65535
+        && data.activeUrl is string && data.activeUrl.size() <= 220
+        && (data.activeUrl == '' || data.activeUrl.matches('^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]+)?(/.*)?$'))
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // Collection Rules
     // ---------------------------------------------------------
@@ -698,6 +709,26 @@ service cloud.firestore {
         );
 
       allow delete: if isValidId(summaryId) && isAdmin();
+    }
+
+    match /gatewayPublic/{configId} {
+      allow get: if isValidId(configId) && configId == 'main';
+      allow list: if false;
+      allow create: if isVerifiedEmail()
+        && isValidId(configId)
+        && configId == 'main'
+        && isValidGatewayPublic(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedEmail()
+        && isValidId(configId)
+        && configId == 'main'
+        && isValidGatewayPublic(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if false;
     }
   }
 }
