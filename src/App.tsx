@@ -27,6 +27,7 @@ import { HomeroomInputView } from './components/HomeroomInputView';
 import { ReportPrintView } from './components/ReportPrintView';
 import { MasterDataView } from './components/MasterDataView';
 import { TeacherAccessView } from './components/TeacherAccessView';
+import { LocalhostGatewayView } from './components/LocalhostGatewayView';
 import type {
   AccessRequest,
   ReportSummary,
@@ -57,7 +58,7 @@ const DEFAULT_CONFIG: SchoolConfig = {
   updatedBy: '',
 };
 
-function RaporWorkspace() {
+function RaporWorkspace({ onBackToGateway }: { onBackToGateway: () => void }) {
   const {
     user,
     authReady,
@@ -255,14 +256,23 @@ function RaporWorkspace() {
                   : 'Guru Mapel'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void logout()}
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Keluar Akun
-          </button>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={onBackToGateway}
+              className="w-full px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors"
+            >
+              Portal e-Rapor Localhost
+            </button>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Keluar Akun
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -345,11 +355,26 @@ function RaporWorkspace() {
 }
 
 export default function App() {
+  const [appMode, setAppMode] = useState<'gateway' | 'cloud'>('gateway');
+
   return (
     <ErrorBoundary>
-      <FirebaseProvider>
-        <RaporWorkspace />
-      </FirebaseProvider>
+      {appMode === 'gateway' ? (
+        <LocalhostGatewayView onOpenCloudWorkspace={() => setAppMode('cloud')} />
+      ) : (
+        <FirebaseProvider>
+          <div className="no-print bg-white border-b border-slate-200 px-4 py-2 flex justify-end">
+            <button
+              type="button"
+              onClick={() => setAppMode('gateway')}
+              className="text-xs font-semibold text-teal-700 hover:text-teal-800"
+            >
+              ← Kembali ke Portal e-Rapor Localhost
+            </button>
+          </div>
+          <RaporWorkspace onBackToGateway={() => setAppMode('gateway')} />
+        </FirebaseProvider>
+      )}
     </ErrorBoundary>
   );
 }

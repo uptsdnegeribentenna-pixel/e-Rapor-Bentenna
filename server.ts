@@ -1,0 +1,486 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import dotenv from 'dotenv';
+import express, { type NextFunction, type Request, type Response } from 'express';
+
+dotenv.config();
+
+const PORT = Number(process.env.PORT) || 3000;
+const STATE_FILE = path.resolve(process.cwd(), '.rapor-gateway.json');
+const SESSION_SECRET =
+  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
+    ? process.env.SESSION_SECRET
+    : crypto.randomBytes(32).toString('hex');
+
+interface GatewayState {
+  schoolName: string;
+  localPort: number;
+  adminPinHash: string | null;
+  bridgeTokenHash: string | null;
+  activeUrl: string | null;
+  lastHeartbeatAt: string | null;
+  updatedAt: string | null;
+}
+
+const DEFAULT_STATE: GatewayState = {
+  schoolName: 'UPT SD Negeri Bentenna',
+  localPort: 8535,
+  adminPinHash: null,
+  bridgeTokenHash: null,
+  activeUrl: null,
+  lastHeartbeatAt: null,
+  updatedAt: null,
+};
+
+function loadState(): GatewayState {
+  try {
+    if (fs.existsSync(STATE_FILE)) {
+      const raw = fs.readFileSync(STATE_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<GatewayState>;
+      return {
+        schoolName:
+          typeof parsed.schoolName === 'string' && parsed.schoolName.trim()
+            ? parsed.schoolName.trim().slice(0, 120)
+            : DEFAULT_STATE.schoolName,
+        localPort:
+          typeof parsed.localPort === 'number' &&
+          Number.isInteger(parsed.localPort) &&
+          parsed.localPort >= 80 &&
+          parsed.localPort <= 65535
+            ? parsed.localPort
+            : DEFAULT_STATE.localPort,
+        adminPinHash: typeof parsed.adminPinHash === 'string' ? parsed.adminPinHash : null,
+        bridgeTokenHash:
+          typeof parsed.bridgeTokenHash === 'string' ? parsed.bridgeTokenHash : null,
+        activeUrl: isValidPublicHttpsUrl(parsed.activeUrl) ? parsed.activeUrl : null,
+        lastHeartbeatAt:
+          typeof parsed.lastHeartbeatAt === 'string' ? parsed.lastHeartbeatAt : null,
+        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+      };
+    }
+  } catch (err) {
+    console.error('Failed to read gateway state file:', err);
+  }
+  return { ...DEFAULT_STATE };
+}
+
+function saveState(next: GatewayState): void {
+  try {
+    fs.writeFileSync(STATE_FILE, JSON.stringify(next, null, 2), { mode: 0o600 });
+  } catch (err) {
+    console.error('Failed to persist gateway state file:', err);
+  }
+}
+
+let gatewayState: GatewayState = loadState();
+const activeSessions = new Map<string, number>(); // tokenHash -> expiresAtMs
+let cachedHealth: { url: string; online: boolean; checkedAt: number } | null = null;
+
+function hashSecretScrypt(secret: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(secret, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifySecretScrypt(secret: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, originalHex] = parts;
+  if (!salt || !originalHex) return false;
+  const derived = crypto.scryptSync(secret, salt, 64);
+  const original = Buffer.from(originalHex, 'hex');
+  if (derived.length !== original.length) return false;
+  return crypto.timingSafeEqual(derived, original);
+}
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function timingSafeHexEqual(aHex: string, bHex: string): boolean {
+  if (aHex.length !== bHex.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(aHex, 'hex'), Buffer.from(bHex, 'hex'));
+}
+
+function isValidPublicHttpsUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (trimmed.length < 10 || trimmed.length > 220) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+      return false;
+    }
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':')) {
+      return false;
+    }
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isEnvPasscodeConfigured(): boolean {
+  return Boolean(process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim().length > 0);
+}
+
+function verifyAdminPasscode(passcode: string): boolean {
+  const envPass = process.env.ADMIN_PASSCODE?.trim();
+  if (envPass && envPass.length > 0) {
+    const a = sha256Hex(passcode);
+    const b = sha256Hex(envPass);
+    return timingSafeHexEqual(a, b);
+  }
+  if (gatewayState.adminPinHash) {
+    return verifySecretScrypt(passcode, gatewayState.adminPinHash);
+  }
+  return false;
+}
+
+function createAdminSession(): string {
+  const rawToken = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(crypto.randomBytes(32))
+    .digest('hex');
+  const tokenHash = sha256Hex(rawToken);
+  activeSessions.set(tokenHash, Date.now() + 12 * 60 * 60 * 1000);
+  return rawToken;
+}
+
+function requireAdmin(req: Request, res: Response, next: NextFunction): void {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) {
+    res.status(401).json({ error: 'Sesi admin diperlukan.' });
+    return;
+  }
+  const tokenHash = sha256Hex(token);
+  const expiresAt = activeSessions.get(tokenHash);
+  if (!expiresAt || expiresAt < Date.now()) {
+    activeSessions.delete(tokenHash);
+    res.status(401).json({ error: 'Sesi admin telah kedaluwarsa. Silakan masuk kembali.' });
+    return;
+  }
+  next();
+}
+
+async function checkTunnelHealth(url: string | null): Promise<boolean> {
+  if (!url || !isValidPublicHttpsUrl(url)) return false;
+  const now = Date.now();
+  if (cachedHealth && cachedHealth.url === url && now - cachedHealth.checkedAt < 15_000) {
+    return cachedHealth.online;
+  }
+  let online = false;
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(4000),
+    });
+    online = response.status >= 200 && response.status < 500;
+  } catch {
+    online = false;
+  }
+  cachedHealth = { url, online, checkedAt: now };
+  return online;
+}
+
+function resolvePublicBaseUrl(req: Request): string {
+  const rawHost = (req.get('x-forwarded-host') || req.get('host') || '').trim();
+  const cleanHost = rawHost.split(',')[0]?.trim() || '';
+  if (cleanHost && /^[a-z0-9.-]+(:\d+)?$/i.test(cleanHost) && !cleanHost.startsWith('localhost')) {
+    const proto = req.headers['x-forwarded-proto'] === 'https' || req.protocol === 'https' ? 'https' : 'http';
+    return `${proto}://${cleanHost}`;
+  }
+  const configured = process.env.APP_URL?.trim();
+  if (configured && configured.startsWith('https://') && !configured.includes('MY_APP_URL')) {
+    return configured.replace(/\/+$/, '');
+  }
+  return `http://localhost:${PORT}`;
+}
+
+function buildWindowsLauncherBat(params: {
+  appBaseUrl: string;
+  localPort: number;
+  bridgeToken: string;
+}): string {
+  const safePort = Math.max(80, Math.min(65535, Math.round(params.localPort)));
+  const registerEndpoint = `${params.appBaseUrl}/api/gateway/register`;
+  const psScript = [
+    `$ErrorActionPreference = 'Stop'`,
+    `$Port = ${safePort}`,
+    `$Token = '${params.bridgeToken}'`,
+    `$Endpoint = '${registerEndpoint}'`,
+    `$WorkDir = Join-Path $env:LOCALAPPDATA 'RaporBridge'`,
+    `if (-not (Test-Path $WorkDir)) { New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null }`,
+    `$Exe = Join-Path $WorkDir 'cloudflared.exe'`,
+    `$SysCmd = Get-Command cloudflared -ErrorAction SilentlyContinue`,
+    `if ($SysCmd) { $Exe = $SysCmd.Source }`,
+    `if (-not (Test-Path $Exe)) {`,
+    `  Write-Host 'Mengunduh Cloudflare Tunnel (hanya pertama kali)...' -ForegroundColor Cyan`,
+    `  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12`,
+    `  Invoke-WebRequest -Uri 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe' -OutFile $Exe`,
+    `}`,
+    `$LogOut = Join-Path $WorkDir 'tunnel-out.log'`,
+    `$LogErr = Join-Path $WorkDir 'tunnel-err.log'`,
+    `Remove-Item $LogOut, $LogErr -ErrorAction SilentlyContinue`,
+    `Write-Host ("Menghubungkan e-Rapor http://127.0.0.1:" + $Port + " ke Portal Guru...") -ForegroundColor Yellow`,
+    `$Proc = Start-Process -FilePath $Exe -ArgumentList @('tunnel','--no-autoupdate','--url',("http://127.0.0.1:" + $Port)) -RedirectStandardOutput $LogOut -RedirectStandardError $LogErr -NoNewWindow -PassThru`,
+    `$TunnelUrl = $null`,
+    `for ($i = 0; $i -lt 45; $i++) {`,
+    `  Start-Sleep -Seconds 1`,
+    `  if (Test-Path $LogErr) {`,
+    `    $txt = Get-Content $LogErr -Raw -ErrorAction SilentlyContinue`,
+    `    if ($txt -match 'https://[a-z0-9-]+\\.trycloudflare\\.com') { $TunnelUrl = $Matches[0]; break }`,
+    `  }`,
+    `  if (Test-Path $LogOut) {`,
+    `    $txt2 = Get-Content $LogOut -Raw -ErrorAction SilentlyContinue`,
+    `    if ($txt2 -match 'https://[a-z0-9-]+\\.trycloudflare\\.com') { $TunnelUrl = $Matches[0]; break }`,
+    `  }`,
+    `}`,
+    `if (-not $TunnelUrl) {`,
+    `  Write-Host 'Gagal mendapatkan alamat tunnel. Pastikan koneksi internet laptop admin aktif.' -ForegroundColor Red`,
+    `  if (-not $Proc.HasExited) { Stop-Process -Id $Proc.Id -Force }`,
+    `  Read-Host 'Tekan Enter untuk keluar'`,
+    `  exit 1`,
+    `}`,
+    `function Send-Heartbeat {`,
+    `  $Body = @{ token = $Token; activeUrl = $TunnelUrl } | ConvertTo-Json -Compress`,
+    `  Invoke-RestMethod -Method Post -Uri $Endpoint -ContentType 'application/json' -Body $Body | Out-Null`,
+    `}`,
+    `Send-Heartbeat`,
+    `Write-Host ''`,
+    `Write-Host '============================================================' -ForegroundColor Green`,
+    `Write-Host '  BERHASIL! SERVER e-RAPOR SUDAH ONLINE UNTUK SEMUA GURU' -ForegroundColor Green`,
+    `Write-Host '============================================================' -ForegroundColor Green`,
+    `Write-Host ("Tautan Tunnel Aktif : " + $TunnelUrl)`,
+    `Write-Host ("Portal Tetap Guru   : ${params.appBaseUrl}")`,
+    `Write-Host 'Jangan tutup jendela ini selama guru lain sedang menginput nilai.' -ForegroundColor Yellow`,
+    `while (-not $Proc.HasExited) {`,
+    `  Start-Sleep -Seconds 45`,
+    `  try { Send-Heartbeat } catch { Write-Host 'Menunggu koneksi ulang...' -ForegroundColor DarkYellow }`,
+    `}`,
+  ].join('\n');
+
+  const encodedPs = Buffer.from(psScript, 'utf16le').toString('base64');
+
+  return [
+    '@echo off',
+    'title Penghubung e-Rapor Online (Port ' + safePort + ')',
+    'echo Memulai penghubung aman e-Rapor ke Portal Guru...',
+    `powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedPs}`,
+    'pause',
+    '',
+  ].join('\r\n');
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '32kb' }));
+
+  app.get('/api/gateway/status', async (_req: Request, res: Response) => {
+    const online = await checkTunnelHealth(gatewayState.activeUrl);
+    res.json({
+      adminClaimed: Boolean(gatewayState.adminPinHash),
+      envPasscodeActive: isEnvPasscodeConfigured(),
+      schoolName: gatewayState.schoolName,
+      localPort: gatewayState.localPort,
+      activeUrl: gatewayState.activeUrl,
+      online,
+      hasLauncher: Boolean(gatewayState.bridgeTokenHash),
+      lastHeartbeatAt: gatewayState.lastHeartbeatAt,
+      updatedAt: gatewayState.updatedAt,
+    });
+  });
+
+  app.post('/api/gateway/claim-admin', (req: Request, res: Response) => {
+    if (isEnvPasscodeConfigured() || gatewayState.adminPinHash) {
+      res.status(409).json({
+        error: 'PIN Admin sudah ditetapkan sebelumnya. Gunakan halaman masuk Admin.',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      passcode?: unknown;
+      schoolName?: unknown;
+      localPort?: unknown;
+    };
+    const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+    if (passcode.length < 4 || passcode.length > 64) {
+      res.status(400).json({ error: 'PIN / Kata sandi admin harus 4 hingga 64 karakter.' });
+      return;
+    }
+
+    const schoolName =
+      typeof body.schoolName === 'string' && body.schoolName.trim().length >= 2
+        ? body.schoolName.trim().slice(0, 120)
+        : gatewayState.schoolName;
+
+    const portNum = Number(body.localPort ?? gatewayState.localPort);
+    const localPort =
+      Number.isInteger(portNum) && portNum >= 80 && portNum <= 65535 ? portNum : 8535;
+
+    gatewayState = {
+      ...gatewayState,
+      schoolName,
+      localPort,
+      adminPinHash: hashSecretScrypt(passcode),
+      updatedAt: new Date().toISOString(),
+    };
+    saveState(gatewayState);
+
+    const sessionToken = createAdminSession();
+    res.json({ ok: true, sessionToken });
+  });
+
+  app.post('/api/gateway/login', (req: Request, res: Response) => {
+    const body = req.body as { passcode?: unknown };
+    const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+    if (!passcode || !verifyAdminPasscode(passcode)) {
+      res.status(401).json({ error: 'PIN / Kata sandi admin tidak sesuai.' });
+      return;
+    }
+    const sessionToken = createAdminSession();
+    res.json({ ok: true, sessionToken });
+  });
+
+  app.post('/api/gateway/settings', requireAdmin, (req: Request, res: Response) => {
+    const body = req.body as { schoolName?: unknown; localPort?: unknown };
+    const schoolName =
+      typeof body.schoolName === 'string' && body.schoolName.trim().length >= 2
+        ? body.schoolName.trim().slice(0, 120)
+        : gatewayState.schoolName;
+    const portNum = Number(body.localPort ?? gatewayState.localPort);
+    if (!Number.isInteger(portNum) || portNum < 80 || portNum > 65535) {
+      res.status(400).json({ error: 'Nomor port lokal harus antara 80 sampai 65535.' });
+      return;
+    }
+    gatewayState = {
+      ...gatewayState,
+      schoolName,
+      localPort: portNum,
+      updatedAt: new Date().toISOString(),
+    };
+    saveState(gatewayState);
+    res.json({
+      ok: true,
+      schoolName: gatewayState.schoolName,
+      localPort: gatewayState.localPort,
+    });
+  });
+
+  app.post('/api/gateway/manual-url', requireAdmin, async (req: Request, res: Response) => {
+    const body = req.body as { activeUrl?: unknown };
+    if (body.activeUrl === null || body.activeUrl === '') {
+      gatewayState = {
+        ...gatewayState,
+        activeUrl: null,
+        updatedAt: new Date().toISOString(),
+      };
+      cachedHealth = null;
+      saveState(gatewayState);
+      res.json({ ok: true, activeUrl: null, online: false });
+      return;
+    }
+
+    if (!isValidPublicHttpsUrl(body.activeUrl)) {
+      res.status(400).json({
+        error:
+          'URL tunnel harus menggunakan HTTPS publik yang valid (contoh: https://nama-tunnel.trycloudflare.com).',
+      });
+      return;
+    }
+
+    const cleanUrl = body.activeUrl.trim().replace(/\/+$/, '');
+    gatewayState = {
+      ...gatewayState,
+      activeUrl: cleanUrl,
+      lastHeartbeatAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    cachedHealth = null;
+    saveState(gatewayState);
+    const online = await checkTunnelHealth(cleanUrl);
+    res.json({ ok: true, activeUrl: cleanUrl, online });
+  });
+
+  app.post('/api/gateway/create-launcher', requireAdmin, (req: Request, res: Response) => {
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    gatewayState = {
+      ...gatewayState,
+      bridgeTokenHash: sha256Hex(rawToken),
+      updatedAt: new Date().toISOString(),
+    };
+    saveState(gatewayState);
+
+    const appBaseUrl = resolvePublicBaseUrl(req);
+    const content = buildWindowsLauncherBat({
+      appBaseUrl,
+      localPort: gatewayState.localPort,
+      bridgeToken: rawToken,
+    });
+
+    res.json({
+      ok: true,
+      fileName: `Buka_Akses_eRapor_Port_${gatewayState.localPort}.bat`,
+      content,
+    });
+  });
+
+  app.post('/api/gateway/register', (req: Request, res: Response) => {
+    const body = req.body as { token?: unknown; activeUrl?: unknown };
+    const token = typeof body.token === 'string' ? body.token.trim() : '';
+    if (!token || !gatewayState.bridgeTokenHash) {
+      res.status(401).json({ error: 'Token bridge tidak valid.' });
+      return;
+    }
+    if (!timingSafeHexEqual(sha256Hex(token), gatewayState.bridgeTokenHash)) {
+      res.status(401).json({ error: 'Token bridge ditolak.' });
+      return;
+    }
+    if (!isValidPublicHttpsUrl(body.activeUrl)) {
+      res.status(400).json({ error: 'Alamat tunnel harus berupa HTTPS publik yang valid.' });
+      return;
+    }
+
+    const cleanUrl = body.activeUrl.trim().replace(/\/+$/, '');
+    gatewayState = {
+      ...gatewayState,
+      activeUrl: cleanUrl,
+      lastHeartbeatAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    cachedHealth = null;
+    saveState(gatewayState);
+    res.json({ ok: true, activeUrl: cleanUrl });
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`RaporKita Gateway server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+void startServer();

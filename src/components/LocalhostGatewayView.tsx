@@ -1,0 +1,821 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  ExternalLink,
+  Globe,
+  KeyRound,
+  Laptop,
+  PowerOff,
+  RefreshCw,
+  Share2,
+  ShieldCheck,
+  WifiOff,
+} from 'lucide-react';
+import { SchoolEmblem } from './SchoolEmblem';
+
+export interface GatewayStatusResponse {
+  adminClaimed: boolean;
+  envPasscodeActive: boolean;
+  schoolName: string;
+  localPort: number;
+  activeUrl: string | null;
+  online: boolean;
+  hasLauncher: boolean;
+  lastHeartbeatAt: string | null;
+  updatedAt: string | null;
+}
+
+interface LocalhostGatewayViewProps {
+  onOpenCloudWorkspace: () => void;
+}
+
+export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayViewProps) {
+  const [viewMode, setViewMode] = useState<'portal' | 'admin'>('portal');
+  const [status, setStatus] = useState<GatewayStatusResponse | null>(null);
+  const [loadingStatus, setLoadingStatus] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Admin auth token held strictly in memory (never localStorage)
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [pinInput, setPinInput] = useState('');
+  const [claimSchoolName, setClaimSchoolName] = useState('UPT SD Negeri Bentenna');
+  const [claimPort, setClaimPort] = useState(8535);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authErr, setAuthErr] = useState<string | null>(null);
+
+  // Admin settings form
+  const [editSchoolName, setEditSchoolName] = useState('');
+  const [editPort, setEditPort] = useState(8535);
+  const [manualUrlInput, setManualUrlInput] = useState('');
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState(false);
+
+  const [copiedPortalUrl, setCopiedPortalUrl] = useState(false);
+  const [copiedWa, setCopiedWa] = useState(false);
+
+  const portalUrl = typeof window !== 'undefined' ? window.location.origin : '';
+
+  const fetchStatus = useCallback(async (isManual = false) => {
+    if (isManual) setRefreshing(true);
+    try {
+      const res = await fetch('/api/gateway/status');
+      if (!res.ok) return;
+      const data = (await res.json()) as GatewayStatusResponse;
+      setStatus(data);
+      setEditSchoolName((prev) => prev || data.schoolName);
+      setEditPort((prev) => prev || data.localPort);
+      setManualUrlInput((prev) => prev || data.activeUrl || '');
+    } catch {
+      // Network transient
+    } finally {
+      setLoadingStatus(false);
+      if (isManual) setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchStatus(false);
+    const timer = setInterval(() => {
+      void fetchStatus(false);
+    }, 20_000);
+    return () => clearInterval(timer);
+  }, [fetchStatus]);
+
+  async function handleCopyPortalUrl() {
+    try {
+      await navigator.clipboard.writeText(portalUrl);
+      setCopiedPortalUrl(true);
+      setTimeout(() => setCopiedPortalUrl(false), 2000);
+    } catch {
+      // Ignore clipboard error
+    }
+  }
+
+  async function handleCopyWhatsApp() {
+    const school = status?.schoolName || 'Sekolah';
+    const text = `Yth. Bapak/Ibu Guru ${school},\n\nUntuk membuka dan menginput nilai e-Rapor dari rumah atau perangkat masing-masing (tanpa instalasi aplikasi), cukup klik satu tautan berikut:\n${portalUrl}\n\nKemudian klik tombol "Buka Aplikasi e-Rapor Sekarang" dan login menggunakan akun e-Rapor Anda seperti biasa.`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedWa(true);
+      setTimeout(() => setCopiedWa(false), 2500);
+    } catch {
+      // Ignore
+    }
+  }
+
+  async function handleClaimAdmin(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthLoading(true);
+    setAuthErr(null);
+    try {
+      const res = await fetch('/api/gateway/claim-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          passcode: pinInput,
+          schoolName: claimSchoolName,
+          localPort: claimPort,
+        }),
+      });
+      const data = (await res.json()) as { sessionToken?: string; error?: string };
+      if (!res.ok || !data.sessionToken) {
+        setAuthErr(data.error || 'Gagal menyimpan PIN Admin.');
+        return;
+      }
+      setAdminToken(data.sessionToken);
+      setPinInput('');
+      setEditSchoolName(claimSchoolName);
+      setEditPort(claimPort);
+      await fetchStatus(false);
+    } catch {
+      setAuthErr('Tidak dapat terhubung ke server.');
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleAdminLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthLoading(true);
+    setAuthErr(null);
+    try {
+      const res = await fetch('/api/gateway/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: pinInput }),
+      });
+      const data = (await res.json()) as { sessionToken?: string; error?: string };
+      if (!res.ok || !data.sessionToken) {
+        setAuthErr(data.error || 'PIN Admin salah.');
+        return;
+      }
+      setAdminToken(data.sessionToken);
+      setPinInput('');
+    } catch {
+      setAuthErr('Tidak dapat terhubung ke server.');
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleSaveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    if (!adminToken) return;
+    setBusyAction(true);
+    setActionErr(null);
+    setActionMsg(null);
+    try {
+      const res = await fetch('/api/gateway/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          schoolName: editSchoolName,
+          localPort: Number(editPort),
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setActionErr(data.error || 'Gagal menyimpan pengaturan.');
+        return;
+      }
+      setActionMsg('Pengaturan nama sekolah dan port lokal berhasil disimpan.');
+      await fetchStatus(false);
+    } catch {
+      setActionErr('Gagal terhubung ke server.');
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleDownloadLauncher() {
+    if (!adminToken) return;
+    setBusyAction(true);
+    setActionErr(null);
+    setActionMsg(null);
+    try {
+      const res = await fetch('/api/gateway/create-launcher', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+        },
+      });
+      const data = (await res.json()) as {
+        fileName?: string;
+        content?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.content || !data.fileName) {
+        setActionErr(data.error || 'Gagal membuat file launcher.');
+        return;
+      }
+      const blob = new Blob([data.content], { type: 'application/x-bat' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = data.fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setActionMsg(
+        `File ${data.fileName} berhasil diunduh. Jalankan file tersebut di laptop admin yang memiliki http://localhost:${status?.localPort ?? editPort}/`,
+      );
+      await fetchStatus(false);
+    } catch {
+      setActionErr('Gagal mengunduh file launcher.');
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleManualUrl(nextUrl: string | null) {
+    if (!adminToken) return;
+    setBusyAction(true);
+    setActionErr(null);
+    setActionMsg(null);
+    try {
+      const res = await fetch('/api/gateway/manual-url', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ activeUrl: nextUrl }),
+      });
+      const data = (await res.json()) as { error?: string; activeUrl?: string | null };
+      if (!res.ok) {
+        setActionErr(data.error || 'Gagal memperbarui URL tunnel.');
+        return;
+      }
+      if (!nextUrl) {
+        setManualUrlInput('');
+        setActionMsg('Akses publik e-Rapor dimatikan (Offline).');
+      } else {
+        setActionMsg('URL koneksi e-Rapor berhasil diperbarui dan aktif untuk guru.');
+      }
+      await fetchStatus(false);
+    } catch {
+      setActionErr('Gagal terhubung ke server.');
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  const safeActiveUrl =
+    status?.activeUrl && status.activeUrl.startsWith('https://') ? status.activeUrl : null;
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col">
+      {/* Strict 3-Zone Top Bar */}
+      <header className="w-full bg-white border-b border-slate-200">
+        <div className="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between gap-8">
+          <div className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+            <SchoolEmblem className="w-7 h-7 text-teal-700" />
+            <span>RaporKita</span>
+          </div>
+
+          <nav className="flex items-center gap-6 text-sm font-medium">
+            <button
+              type="button"
+              onClick={() => setViewMode('portal')}
+              className={`whitespace-nowrap shrink-0 transition-colors ${
+                viewMode === 'portal'
+                  ? 'text-teal-800 font-semibold underline underline-offset-8 decoration-2'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Portal Guru
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('admin')}
+              className={`whitespace-nowrap shrink-0 transition-colors ${
+                viewMode === 'admin'
+                  ? 'text-teal-800 font-semibold underline underline-offset-8 decoration-2'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Panel Admin
+            </button>
+            <button
+              type="button"
+              onClick={onOpenCloudWorkspace}
+              className="text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0 transition-colors"
+            >
+              Rapor Cloud
+            </button>
+          </nav>
+
+          <button
+            type="button"
+            onClick={() => void handleCopyPortalUrl()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            {copiedPortalUrl ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+            {copiedPortalUrl ? 'URL Disalin' : 'Salin URL'}
+          </button>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-10 lg:py-14">
+        {viewMode === 'portal' ? (
+          <div className="space-y-10">
+            {/* Hero Portal Split */}
+            <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
+              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-8 flex flex-col justify-between space-y-6">
+                <div className="space-y-4">
+                  <p className="text-xs font-medium text-slate-500">
+                    {status?.schoolName || 'UPT SD Negeri Bentenna'} · Pintu Masuk e-Rapor Online
+                  </p>
+                  <h1 className="text-3xl sm:text-4xl font-extrabold text-slate-900 tracking-tight leading-[1.15] text-balance">
+                    Akses e-Rapor Laptop Admin dari Mana Saja dalam Satu Klik
+                  </h1>
+                  <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-xl">
+                    Guru dapat langsung membuka dan menginput nilai ke server e-Rapor laptop admin (
+                    <span className="font-mono text-slate-800">
+                      localhost:{status?.localPort ?? 8535}
+                    </span>
+                    ) dari rumah atau jaringan internet mana pun tanpa menginstal aplikasi.
+                  </p>
+                </div>
+
+                {/* Live Server Status Box */}
+                <div className="pt-4 border-t border-slate-200 space-y-5">
+                  {loadingStatus ? (
+                    <p className="text-sm text-slate-500">Memeriksa status server laptop admin...</p>
+                  ) : safeActiveUrl && status?.online ? (
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between gap-4">
+                        <div className="flex items-center gap-2.5 text-sm font-semibold text-teal-800">
+                          <CheckCircle2 className="w-5 h-5 text-teal-700 shrink-0" />
+                          <span>Server e-Rapor Laptop Admin Aktif &amp; Siap Diakses</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void fetchStatus(true)}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                          Cek Ulang
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <a
+                          href={safeActiveUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-2.5 px-6 py-3.5 bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold rounded-lg transition-colors whitespace-nowrap"
+                        >
+                          Buka Aplikasi e-Rapor Sekarang
+                          <ExternalLink className="w-4 h-4" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyWhatsApp()}
+                          className="inline-flex items-center gap-2 px-4 py-3.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
+                        >
+                          {copiedWa ? (
+                            <Check className="w-4 h-4 text-teal-700" />
+                          ) : (
+                            <Share2 className="w-4 h-4" />
+                          )}
+                          {copiedWa ? 'Pesan WA Disalin' : 'Bagikan ke Grup WA Guru'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between gap-4">
+                        <div className="flex items-center gap-2.5 text-sm font-semibold text-amber-800">
+                          <WifiOff className="w-5 h-5 text-amber-700 shrink-0" />
+                          <span>
+                            {safeActiveUrl
+                              ? 'Server Laptop Admin Sedang Tidak Merespons'
+                              : 'Laptop Admin Belum Mengaktifkan Penghubung Online'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void fetchStatus(true)}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                          Segarkan
+                        </button>
+                      </div>
+
+                      <p className="text-sm text-slate-600 leading-relaxed">
+                        Pastikan laptop admin menyala, aplikasi e-Rapor di{' '}
+                        <code className="font-mono text-slate-800">
+                          http://localhost:{status?.localPort ?? 8535}/
+                        </code>{' '}
+                        sedang berjalan, dan file launcher <code className="font-mono">.bat</code>{' '}
+                        sudah dijalankan.
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setViewMode('admin')}
+                          className="inline-flex items-center gap-2 px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-lg transition-colors whitespace-nowrap"
+                        >
+                          Buka Panel Admin Laptop
+                          <ArrowRight className="w-4 h-4" />
+                        </button>
+                        {safeActiveUrl && (
+                          <a
+                            href={safeActiveUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-sm font-medium rounded-lg whitespace-nowrap"
+                          >
+                            Coba Buka Tautan Terakhir
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Right Column: How it works for teachers */}
+              <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-7 flex flex-col justify-between">
+                <div className="pb-4 border-b border-slate-200">
+                  <p className="text-xs font-medium text-slate-500">Panduan untuk Guru</p>
+                  <h2 className="text-lg font-bold text-slate-900 mt-0.5">
+                    3 Langkah Pengisian Nilai Online
+                  </h2>
+                </div>
+
+                <div className="divide-y divide-slate-200 my-1">
+                  <div className="py-4 flex items-start gap-3.5">
+                    <Globe className="w-5 h-5 text-teal-700 shrink-0 mt-0.5" />
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        01. Buka Satu Tautan Tetap Ini
+                      </h3>
+                      <p className="text-sm text-slate-600 mt-0.5">
+                        Guru cukup menyimpan URL portal ini. Tidak perlu berganti link setiap kali
+                        laptop admin dinyalakan ulang.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="py-4 flex items-start gap-3.5">
+                    <Laptop className="w-5 h-5 text-teal-700 shrink-0 mt-0.5" />
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        02. Bebas Beda Jaringan Wi-Fi
+                      </h3>
+                      <p className="text-sm text-slate-600 mt-0.5">
+                        Terhubung dari Wi-Fi rumah, tethering HP, atau jaringan sekolah mana saja
+                        tanpa instalasi aplikasi e-Rapor di laptop guru.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="py-4 flex items-start gap-3.5">
+                    <ShieldCheck className="w-5 h-5 text-teal-700 shrink-0 mt-0.5" />
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        03. Login Akun e-Rapor Seperti Biasa
+                      </h3>
+                      <p className="text-sm text-slate-600 mt-0.5">
+                        Semua nilai langsung tersimpan ke database e-Rapor yang ada di laptop admin.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-4 border-t border-slate-200 text-xs text-slate-500 font-mono truncate">
+                  URL Tetap: {portalUrl}
+                </div>
+              </div>
+            </section>
+          </div>
+        ) : (
+          /* ADMIN PANEL VIEW */
+          <div className="max-w-3xl mx-auto space-y-6">
+            <div>
+              <p className="text-xs font-medium text-slate-500">
+                Pengaturan Laptop Admin · Port Lokal {status?.localPort ?? 8535}
+              </p>
+              <h1 className="text-2xl font-bold text-slate-900 mt-1">
+                Hubungkan e-Rapor Localhost ke Portal Online
+              </h1>
+            </div>
+
+            {!adminToken ? (
+              status && !status.adminClaimed && !status.envPasscodeActive ? (
+                /* First-run Admin PIN claim form */
+                <form
+                  onSubmit={handleClaimAdmin}
+                  className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5"
+                >
+                  <div className="flex items-start gap-3 pb-4 border-b border-slate-200">
+                    <KeyRound className="w-5 h-5 text-teal-700 shrink-0 mt-0.5" />
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900">
+                        Buat PIN Admin Sekolah (Penyiapan Pertama)
+                      </h2>
+                      <p className="text-sm text-slate-600 mt-0.5">
+                        PIN ini menjaga agar hanya Operator/Admin sekolah yang dapat mengubah port
+                        dan mengunduh script penghubung laptop admin.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                        Nama Sekolah
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={claimSchoolName}
+                        onChange={(e) => setClaimSchoolName(e.target.value)}
+                        className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                        Port Aplikasi e-Rapor di Laptop Admin
+                      </label>
+                      <input
+                        type="number"
+                        required
+                        min={80}
+                        max={65535}
+                        value={claimPort}
+                        onChange={(e) => setClaimPort(Number(e.target.value))}
+                        className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                      Buat PIN / Kata Sandi Admin (minimal 4 karakter)
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={4}
+                      value={pinInput}
+                      onChange={(e) => setPinInput(e.target.value)}
+                      placeholder="Masukkan PIN Admin baru..."
+                      className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
+                    />
+                  </div>
+
+                  {authErr && (
+                    <p className="text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3.5 py-2.5">
+                      {authErr}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={authLoading}
+                    className="w-full py-3 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-semibold rounded-lg transition-colors"
+                  >
+                    {authLoading ? 'Menyimpan...' : 'Simpan PIN Admin & Lanjutkan'}
+                  </button>
+                </form>
+              ) : (
+                /* Standard Admin PIN Login */
+                <form
+                  onSubmit={handleAdminLogin}
+                  className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5 max-w-md"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <KeyRound className="w-5 h-5 text-teal-700" />
+                    <h2 className="text-base font-bold text-slate-900">Masuk Panel Admin Laptop</h2>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                      PIN / Kata Sandi Admin
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      value={pinInput}
+                      onChange={(e) => setPinInput(e.target.value)}
+                      placeholder="Masukkan PIN Admin..."
+                      className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
+                    />
+                  </div>
+                  {authErr && (
+                    <p className="text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3.5 py-2.5">
+                      {authErr}
+                    </p>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={authLoading}
+                    className="w-full py-2.5 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-semibold rounded-lg transition-colors"
+                  >
+                    {authLoading ? 'Memeriksa...' : 'Buka Panel Admin'}
+                  </button>
+                </form>
+              )
+            ) : (
+              /* Authenticated Admin Controls */
+              <div className="space-y-6">
+                {actionMsg && (
+                  <div className="p-3.5 rounded-xl bg-teal-50 border border-teal-200 text-sm text-teal-900 flex items-center gap-2">
+                    <Check className="w-4 h-4 text-teal-700 shrink-0" />
+                    <span>{actionMsg}</span>
+                  </div>
+                )}
+
+                {actionErr && (
+                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-800">
+                    {actionErr}
+                  </div>
+                )}
+
+                {/* Step 1: Local Port & School Name */}
+                <form
+                  onSubmit={handleSaveSettings}
+                  className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+                >
+                  <div className="pb-3 border-b border-slate-200">
+                    <h2 className="text-base font-bold text-slate-900">
+                      01. Alamat Aplikasi Lokal di Laptop Admin
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Sesuaikan nomor port dengan URL localhost di laptop Anda (contoh:{' '}
+                      <code>http://localhost:8535/</code> berarti port <code>8535</code>)
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-medium text-slate-600 mb-1">
+                        Nama Sekolah
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={editSchoolName}
+                        onChange={(e) => setEditSchoolName(e.target.value)}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">
+                        Port Localhost
+                      </label>
+                      <input
+                        type="number"
+                        required
+                        min={80}
+                        max={65535}
+                        value={editPort}
+                        onChange={(e) => setEditPort(Number(e.target.value))}
+                        className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-slate-500">Pilih cepat:</span>
+                      <button
+                        type="button"
+                        onClick={() => setEditPort(8535)}
+                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md font-mono"
+                      >
+                        8535 (e-Rapor SD)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditPort(8154)}
+                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md font-mono"
+                      >
+                        8154 (e-Rapor SMP/SMA)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditPort(5774)}
+                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md font-mono"
+                      >
+                        5774 (Dapodik)
+                      </button>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={busyAction}
+                      className="px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-semibold rounded-lg"
+                    >
+                      Simpan Port &amp; Nama
+                    </button>
+                  </div>
+                </form>
+
+                {/* Step 2: 1-Click Windows Launcher Download */}
+                <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+                  <div className="pb-3 border-b border-slate-200">
+                    <h2 className="text-base font-bold text-slate-900">
+                      02. Jalankan Penghubung Otomatis di Laptop Admin (Windows)
+                    </h2>
+                    <p className="text-sm text-slate-600 mt-1 leading-relaxed">
+                      Unduh file <code className="font-mono">.bat</code> di bawah ini dan simpan di
+                      Desktop laptop admin. Setiap kali Anda ingin membuka akses e-Rapor agar guru
+                      lain bisa menginput dari rumah, cukup klik dua kali file tersebut.
+                    </p>
+                  </div>
+
+                  <ol className="list-decimal list-inside space-y-2 text-sm text-slate-700">
+                    <li>
+                      Pastikan aplikasi e-Rapor di{' '}
+                      <code className="font-mono text-slate-900">
+                        http://localhost:{status?.localPort ?? editPort}/
+                      </code>{' '}
+                      sedang aktif di laptop admin.
+                    </li>
+                    <li>
+                      Klik tombol <strong>Buat &amp; Unduh Launcher (.bat)</strong> lalu jalankan
+                      file tersebut di laptop admin (script otomatis mengunduh{' '}
+                      <code className="font-mono">cloudflared</code> resmi dari Cloudflare tanpa
+                      perlu akun).
+                    </li>
+                    <li>
+                      Portal Guru di URL tetap{' '}
+                      <code className="font-mono text-teal-800">{portalUrl}</code> akan otomatis
+                      berstatus <strong>Online</strong> dalam beberapa detik.
+                    </li>
+                  </ol>
+
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => void handleDownloadLauncher()}
+                      className="inline-flex items-center gap-2 px-5 py-3 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-semibold rounded-lg transition-colors"
+                    >
+                      <Download className="w-4 h-4" />
+                      Buat &amp; Unduh Launcher Windows (.bat)
+                    </button>
+                  </div>
+                </div>
+
+                {/* Step 3: Manual URL or Disconnect */}
+                <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+                  <div className="pb-3 border-b border-slate-200">
+                    <h2 className="text-base font-bold text-slate-900">
+                      03. Kontrol Manual &amp; Status Koneksi
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Opsional: tempel URL tunnel secara manual (Ngrok / Cloudflare) atau matikan
+                      akses guru jika jam kerja sudah selesai.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-3">
+                    <input
+                      type="url"
+                      value={manualUrlInput}
+                      onChange={(e) => setManualUrlInput(e.target.value)}
+                      placeholder="https://contoh-tunnel.trycloudflare.com"
+                      className="flex-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      disabled={busyAction || !manualUrlInput.trim()}
+                      onClick={() => void handleManualUrl(manualUrlInput)}
+                      className="px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-semibold rounded-lg whitespace-nowrap shrink-0"
+                    >
+                      Simpan URL
+                    </button>
+                    {safeActiveUrl && (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => void handleManualUrl(null)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 bg-white hover:bg-rose-50 text-rose-700 border border-slate-200 text-sm font-medium rounded-lg whitespace-nowrap shrink-0"
+                      >
+                        <PowerOff className="w-4 h-4" />
+                        Matikan Akses
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
