@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import {
   ArrowRight,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Globe,
   Layers,
   LogOut,
@@ -35,6 +37,7 @@ export function LoginAndOnboarding() {
   const [reqNote, setReqNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
 
   if (!authReady || (user && profileLoading)) {
     return (
@@ -351,11 +354,41 @@ export function LoginAndOnboarding() {
               ke server pusat secara aman.
             </p>
 
-            {authError && (
-              <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-sm text-rose-800 max-w-xl">
-                {authError}
-              </div>
-            )}
+            {authError &&
+              (authError.startsWith('UNAUTHORIZED_DOMAIN::') ? (
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-950 max-w-xl space-y-2.5">
+                  <p className="font-semibold">
+                    Domain aplikasi ini belum diizinkan di Firebase Authentication
+                  </p>
+                  <p className="text-xs text-amber-900 leading-relaxed">
+                    Buka menu Firebase Console → <strong>Authentication</strong> →{' '}
+                    <strong>Settings</strong> → <strong>Authorized domains</strong> →{' '}
+                    <strong>Add domain</strong>, lalu tambahkan domain berikut:
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 px-2.5 py-1.5 bg-white border border-amber-300 rounded-md text-xs font-mono text-slate-900 truncate">
+                      {authError.replace('UNAUTHORIZED_DOMAIN::', '')}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const host = authError.replace('UNAUTHORIZED_DOMAIN::', '');
+                        await navigator.clipboard.writeText(host);
+                        setCopiedHost(true);
+                        setTimeout(() => setCopiedHost(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 text-white text-xs font-medium rounded-md whitespace-nowrap shrink-0"
+                    >
+                      {copiedHost ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedHost ? 'Disalin' : 'Salin Domain'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-sm text-rose-800 max-w-xl">
+                  {authError}
+                </div>
+              ))}
 
             <div className="flex flex-wrap items-center gap-4 pt-2">
               <button

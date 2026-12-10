@@ -269,8 +269,15 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.';
-      setAuthError(msg);
+      const raw = err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.';
+      if (raw.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setAuthError(
+          `UNAUTHORIZED_DOMAIN::${host}`,
+        );
+      } else {
+        setAuthError(raw);
+      }
     }
   }
 
