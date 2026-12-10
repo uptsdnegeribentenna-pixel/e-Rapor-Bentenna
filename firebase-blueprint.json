@@ -1,0 +1,323 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Administrator registry for school operator privileges.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "SchoolConfig": {
+      "title": "SchoolConfig",
+      "description": "Central school profile, academic year, and report card printing settings.",
+      "type": "object",
+      "properties": {
+        "schoolName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "npsn": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "address": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "district": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "principalName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "principalNip": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 20, "pattern": "^[0-9]{4}\\/[0-9]{4}$" },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "reportDate": { "type": "string", "minLength": 4, "maxLength": 60 },
+        "reportCity": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "curriculumMode": { "type": "string", "enum": ["Kurikulum Merdeka", "Kurikulum 2013"] },
+        "seededDemo": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "schoolName",
+        "npsn",
+        "address",
+        "district",
+        "principalName",
+        "principalNip",
+        "academicYear",
+        "semester",
+        "reportDate",
+        "reportCity",
+        "curriculumMode",
+        "seededDemo",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "TeacherProfile": {
+      "title": "TeacherProfile",
+      "description": "Public work profile and RBAC assignments for active school teachers.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "nip": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "role": { "type": "string", "enum": ["admin", "wali_kelas", "guru_mapel"] },
+        "assignedClassIds": { "type": "array" },
+        "assignedSubjectIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "inviteId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "nip", "role", "assignedClassIds", "assignedSubjectIds", "status", "inviteId", "createdAt", "updatedAt"]
+    },
+    "TeacherPrivateContact": {
+      "title": "TeacherPrivateContact",
+      "description": "Isolated PII contact details for a teacher.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "phone", "updatedAt"]
+    },
+    "TeacherInvite": {
+      "title": "TeacherInvite",
+      "description": "Admin-created pre-authorization invite allowing a teacher to join via Google Sign-In.",
+      "type": "object",
+      "properties": {
+        "inviteId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "nip": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "role": { "type": "string", "enum": ["admin", "wali_kelas", "guru_mapel"] },
+        "assignedClassIds": { "type": "array" },
+        "assignedSubjectIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["pending", "claimed"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inviteId", "email", "fullName", "nip", "role", "assignedClassIds", "assignedSubjectIds", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Self-submitted access request from a teacher opening the shared URL.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "nip": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "requestedRole": { "type": "string", "enum": ["wali_kelas", "guru_mapel"] },
+        "note": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "fullName", "nip", "requestedRole", "note", "status", "createdAt", "updatedAt"]
+    },
+    "SchoolClass": {
+      "title": "SchoolClass",
+      "description": "Class or rombongan belajar managed by the school.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "gradeLevel": { "type": "number" },
+        "phase": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "homeroomTeacherUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "homeroomTeacherName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "homeroomTeacherNip": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "gradeLevel", "phase", "homeroomTeacherUid", "homeroomTeacherName", "homeroomTeacherNip", "academicYear", "status", "createdAt", "updatedAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Academic subject configured for report card grading.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "category": { "type": "string", "enum": ["wajib", "muatan_lokal"] },
+        "sortOrder": { "type": "number" },
+        "kktp": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "category", "sortOrder", "kktp", "status", "createdAt", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Student roster record linked to a class.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nis": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "nisn": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "gender": { "type": "string", "enum": ["L", "P"] },
+        "birthPlace": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "birthDate": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "religion": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "parentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "address": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "nis",
+        "nisn",
+        "fullName",
+        "gender",
+        "birthPlace",
+        "birthDate",
+        "religion",
+        "parentName",
+        "address",
+        "classId",
+        "className",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentGrade": {
+      "title": "StudentGrade",
+      "description": "Subject score and competency description per student and semester.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "score": { "type": "number" },
+        "predicate": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "competencyAchieved": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "competencyNeedsGrowth": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "teacherUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["draft", "final"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "studentId",
+        "classId",
+        "subjectId",
+        "academicYear",
+        "semester",
+        "score",
+        "predicate",
+        "competencyAchieved",
+        "competencyNeedsGrowth",
+        "teacherUid",
+        "teacherName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReportSummary": {
+      "title": "ReportSummary",
+      "description": "Homeroom attendance, extracurriculars, P5 note, and promotion decision per student and semester.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "sickDays": { "type": "number" },
+        "permitDays": { "type": "number" },
+        "absentDays": { "type": "number" },
+        "homeroomNote": { "type": "string", "minLength": 0, "maxLength": 800 },
+        "characterNote": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "decision": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "heightCm": { "type": "number" },
+        "weightKg": { "type": "number" },
+        "extracurriculars": { "type": "array" },
+        "status": { "type": "string", "enum": ["draft", "final"] },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "studentId",
+        "classId",
+        "academicYear",
+        "semester",
+        "sickDays",
+        "permitDays",
+        "absentDays",
+        "homeroomNote",
+        "characterNote",
+        "decision",
+        "heightCm",
+        "weightKg",
+        "extracurriculars",
+        "status",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Registry of verified school administrator UIDs."
+    },
+    "/schoolConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SchoolConfig" },
+      "description": "Main school profile and academic calendar configuration."
+    },
+    "/teachers/{uid}": {
+      "schema": { "$ref": "#/entities/TeacherProfile" },
+      "description": "Active teacher accounts with role and class/subject assignments."
+    },
+    "/teachers/{uid}/private/{docId}": {
+      "schema": { "$ref": "#/entities/TeacherPrivateContact" },
+      "description": "Isolated PII contact information for each teacher."
+    },
+    "/teacherInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/TeacherInvite" },
+      "description": "Pre-authorized teacher email invites created by school admin."
+    },
+    "/accessRequests/{uid}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Pending access requests from teachers signing in via the shared URL."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/SchoolClass" },
+      "description": "School classes / rombongan belajar."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Subjects taught across the school."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Student roster documents."
+    },
+    "/grades/{gradeId}": {
+      "schema": { "$ref": "#/entities/StudentGrade" },
+      "description": "Per-student, per-subject semester grades and competency narratives."
+    },
+    "/reportSummaries/{summaryId}": {
+      "schema": { "$ref": "#/entities/ReportSummary" },
+      "description": "Attendance, extracurriculars, P5/character notes, and promotion decision per student."
+    }
+  }
+}

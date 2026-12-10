@@ -1,0 +1,6 @@
+{
+  "name": "RaporKita — Aplikasi Rapor Sekolah Online",
+  "description": "Sistem pengolahan dan cetak rapor sekolah berbasis cloud untuk kolaborasi guru mata pelajaran, wali kelas, dan operator sekolah secara real-time melalui satu tautan URL.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
