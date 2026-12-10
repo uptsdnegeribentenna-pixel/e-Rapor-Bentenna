@@ -108,6 +108,15 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
     }
   }
 
+  async function parseApiResponse<T>(res: Response): Promise<{ data: T | null; rawText: string }> {
+    const rawText = await res.text();
+    try {
+      return { data: JSON.parse(rawText) as T, rawText };
+    } catch {
+      return { data: null, rawText };
+    }
+  }
+
   async function handleClaimAdmin(e: React.FormEvent) {
     e.preventDefault();
     setAuthLoading(true);
@@ -122,9 +131,12 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
           localPort: claimPort,
         }),
       });
-      const data = (await res.json()) as { sessionToken?: string; error?: string };
-      if (!res.ok || !data.sessionToken) {
-        setAuthErr(data.error || 'Gagal menyimpan PIN Admin.');
+      const { data } = await parseApiResponse<{ sessionToken?: string; error?: string }>(res);
+      if (!res.ok || !data?.sessionToken) {
+        setAuthErr(
+          data?.error || `Server merespons status ${res.status}. Muat ulang halaman lalu coba lagi.`,
+        );
+        void fetchStatus(false);
         return;
       }
       setAdminToken(data.sessionToken);
@@ -132,8 +144,9 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
       setEditSchoolName(claimSchoolName);
       setEditPort(claimPort);
       await fetchStatus(false);
-    } catch {
-      setAuthErr('Tidak dapat terhubung ke server.');
+    } catch (err) {
+      const detail = err instanceof Error ? ` (${err.message})` : '';
+      setAuthErr(`Tidak dapat terhubung ke server${detail}. Coba muat ulang halaman.`);
     } finally {
       setAuthLoading(false);
     }
@@ -149,15 +162,19 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ passcode: pinInput }),
       });
-      const data = (await res.json()) as { sessionToken?: string; error?: string };
-      if (!res.ok || !data.sessionToken) {
-        setAuthErr(data.error || 'PIN Admin salah.');
+      const { data } = await parseApiResponse<{ sessionToken?: string; error?: string }>(res);
+      if (!res.ok || !data?.sessionToken) {
+        setAuthErr(
+          data?.error || `Server merespons status ${res.status}. Muat ulang halaman lalu coba lagi.`,
+        );
+        void fetchStatus(false);
         return;
       }
       setAdminToken(data.sessionToken);
       setPinInput('');
-    } catch {
-      setAuthErr('Tidak dapat terhubung ke server.');
+    } catch (err) {
+      const detail = err instanceof Error ? ` (${err.message})` : '';
+      setAuthErr(`Tidak dapat terhubung ke server${detail}. Coba muat ulang halaman.`);
     } finally {
       setAuthLoading(false);
     }
@@ -181,15 +198,16 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
           localPort: Number(editPort),
         }),
       });
-      const data = (await res.json()) as { error?: string };
+      const { data } = await parseApiResponse<{ error?: string }>(res);
       if (!res.ok) {
-        setActionErr(data.error || 'Gagal menyimpan pengaturan.');
+        setActionErr(data?.error || `Gagal menyimpan pengaturan (status ${res.status}).`);
         return;
       }
       setActionMsg('Pengaturan nama sekolah dan port lokal berhasil disimpan.');
       await fetchStatus(false);
-    } catch {
-      setActionErr('Gagal terhubung ke server.');
+    } catch (err) {
+      const detail = err instanceof Error ? ` (${err.message})` : '';
+      setActionErr(`Gagal terhubung ke server${detail}.`);
     } finally {
       setBusyAction(false);
     }
@@ -207,13 +225,13 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
           Authorization: `Bearer ${adminToken}`,
         },
       });
-      const data = (await res.json()) as {
+      const { data } = await parseApiResponse<{
         fileName?: string;
         content?: string;
         error?: string;
-      };
-      if (!res.ok || !data.content || !data.fileName) {
-        setActionErr(data.error || 'Gagal membuat file launcher.');
+      }>(res);
+      if (!res.ok || !data?.content || !data?.fileName) {
+        setActionErr(data?.error || `Gagal membuat file launcher (status ${res.status}).`);
         return;
       }
       const blob = new Blob([data.content], { type: 'application/x-bat' });
@@ -229,8 +247,9 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
         `File ${data.fileName} berhasil diunduh. Jalankan file tersebut di laptop admin yang memiliki http://localhost:${status?.localPort ?? editPort}/`,
       );
       await fetchStatus(false);
-    } catch {
-      setActionErr('Gagal mengunduh file launcher.');
+    } catch (err) {
+      const detail = err instanceof Error ? ` (${err.message})` : '';
+      setActionErr(`Gagal mengunduh file launcher${detail}.`);
     } finally {
       setBusyAction(false);
     }
@@ -250,9 +269,9 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
         },
         body: JSON.stringify({ activeUrl: nextUrl }),
       });
-      const data = (await res.json()) as { error?: string; activeUrl?: string | null };
+      const { data } = await parseApiResponse<{ error?: string; activeUrl?: string | null }>(res);
       if (!res.ok) {
-        setActionErr(data.error || 'Gagal memperbarui URL tunnel.');
+        setActionErr(data?.error || `Gagal memperbarui URL tunnel (status ${res.status}).`);
         return;
       }
       if (!nextUrl) {
@@ -262,8 +281,9 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
         setActionMsg('URL koneksi e-Rapor berhasil diperbarui dan aktif untuk guru.');
       }
       await fetchStatus(false);
-    } catch {
-      setActionErr('Gagal terhubung ke server.');
+    } catch (err) {
+      const detail = err instanceof Error ? ` (${err.message})` : '';
+      setActionErr(`Gagal terhubung ke server${detail}.`);
     } finally {
       setBusyAction(false);
     }
