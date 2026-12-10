@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Share2,
   ShieldCheck,
+  Terminal,
   WifiOff,
 } from 'lucide-react';
 import { SchoolEmblem } from './SchoolEmblem';
@@ -57,6 +58,7 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
 
   const [copiedPortalUrl, setCopiedPortalUrl] = useState(false);
   const [copiedWa, setCopiedWa] = useState(false);
+  const [copiedManualCmd, setCopiedManualCmd] = useState(false);
 
   const portalUrl = typeof window !== 'undefined' ? window.location.origin : '';
 
@@ -213,7 +215,19 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
     }
   }
 
-  async function handleDownloadLauncher() {
+  function triggerFileDownload(fileName: string, content: string, mimeType: string) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleDownloadLauncher(kind: 'bat' | 'ps1' = 'bat') {
     if (!adminToken) return;
     setBusyAction(true);
     setActionErr(null);
@@ -228,30 +242,44 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
       const { data } = await parseApiResponse<{
         fileName?: string;
         content?: string;
+        psFileName?: string;
+        psContent?: string;
         error?: string;
       }>(res);
       if (!res.ok || !data?.content || !data?.fileName) {
         setActionErr(data?.error || `Gagal membuat file launcher (status ${res.status}).`);
         return;
       }
-      const blob = new Blob([data.content], { type: 'application/x-bat' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = data.fileName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      setActionMsg(
-        `File ${data.fileName} berhasil diunduh. Jalankan file tersebut di laptop admin yang memiliki http://localhost:${status?.localPort ?? editPort}/`,
-      );
+
+      if (kind === 'ps1' && data.psFileName && data.psContent) {
+        triggerFileDownload(data.psFileName, data.psContent, 'text/plain;charset=utf-8');
+        setActionMsg(
+          `Skrip ${data.psFileName} berhasil diunduh. Klik kanan file tersebut lalu pilih "Run with PowerShell" di laptop admin.`,
+        );
+      } else {
+        triggerFileDownload(data.fileName, data.content, 'application/x-bat');
+        setActionMsg(
+          `File ${data.fileName} berhasil diunduh. Jalankan file tersebut di laptop admin yang memiliki http://localhost:${status?.localPort ?? editPort}/`,
+        );
+      }
       await fetchStatus(false);
     } catch (err) {
       const detail = err instanceof Error ? ` (${err.message})` : '';
       setActionErr(`Gagal mengunduh file launcher${detail}.`);
     } finally {
       setBusyAction(false);
+    }
+  }
+
+  async function handleCopyManualCommand() {
+    const port = status?.localPort ?? editPort;
+    const cmd = `cloudflared tunnel --url http://localhost:${port} --http-host-header localhost:${port}`;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedManualCmd(true);
+      setTimeout(() => setCopiedManualCmd(false), 2200);
+    } catch {
+      // Ignore clipboard error
     }
   }
 
@@ -777,16 +805,71 @@ export function LocalhostGatewayView({ onOpenCloudWorkspace }: LocalhostGatewayV
                     </li>
                   </ol>
 
-                  <div className="pt-2">
+                  <div className="pt-2 flex flex-wrap items-center gap-3">
                     <button
                       type="button"
                       disabled={busyAction}
-                      onClick={() => void handleDownloadLauncher()}
-                      className="inline-flex items-center gap-2 px-5 py-3 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-semibold rounded-lg transition-colors"
+                      onClick={() => void handleDownloadLauncher('bat')}
+                      className="inline-flex items-center gap-2 px-5 py-3 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-semibold rounded-lg transition-colors whitespace-nowrap"
                     >
                       <Download className="w-4 h-4" />
                       Buat &amp; Unduh Launcher Windows (.bat)
                     </button>
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => void handleDownloadLauncher('ps1')}
+                      className="inline-flex items-center gap-2 px-4 py-3 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 border border-slate-200 text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      <Terminal className="w-4 h-4 text-slate-500" />
+                      Alternatif: Unduh Skrip (.ps1)
+                    </button>
+                  </div>
+
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2.5 text-xs text-slate-600 leading-relaxed">
+                    <p className="font-semibold text-slate-800">
+                      Jika file .bat tidak berjalan atau muncul peringatan Windows:
+                    </p>
+                    <ul className="list-disc list-inside space-y-1.5">
+                      <li>
+                        <strong>Windows SmartScreen:</strong> Jika muncul layar biru{' '}
+                        <em>&ldquo;Windows protected your PC&rdquo;</em>, klik{' '}
+                        <strong>More info</strong> lalu pilih <strong>Run anyway</strong> (atau
+                        klik kanan file <code className="font-mono">.bat</code> &rarr;{' '}
+                        <strong>Properties</strong> &rarr; centang <strong>Unblock</strong> &rarr;{' '}
+                        <strong>OK</strong>).
+                      </li>
+                      <li>
+                        <strong>Jika tetap diblokir antivirus:</strong> Gunakan tombol{' '}
+                        <strong>Alternatif: Unduh Skrip (.ps1)</strong>, lalu klik kanan file{' '}
+                        <code className="font-mono">.ps1</code> dan pilih{' '}
+                        <strong>Run with PowerShell</strong>.
+                      </li>
+                      <li>
+                        <strong>Atau jalankan manual:</strong> Buka Command Prompt jika sudah
+                        memasang <code className="font-mono">cloudflared</code>, jalankan perintah
+                        berikut, lalu tempel alamat <code className="font-mono">https://...</code>{' '}
+                        ke Langkah 03:
+                      </li>
+                    </ul>
+                    <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-md px-3 py-2">
+                      <code className="font-mono text-[11px] text-slate-800 truncate">
+                        cloudflared tunnel --url http://localhost:{status?.localPort ?? editPort}{' '}
+                        --http-host-header localhost:{status?.localPort ?? editPort}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyManualCommand()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium rounded text-[11px] whitespace-nowrap shrink-0"
+                      >
+                        {copiedManualCmd ? (
+                          <Check className="w-3.5 h-3.5 text-teal-700" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        {copiedManualCmd ? 'Disalin' : 'Salin'}
+                      </button>
+                    </div>
                   </div>
                 </div>
 

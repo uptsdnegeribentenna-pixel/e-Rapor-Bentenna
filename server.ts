@@ -205,105 +205,145 @@ function resolvePublicBaseUrl(req: Request): string {
   return `http://localhost:${PORT}`;
 }
 
-function buildWindowsLauncherBat(params: {
+function buildWindowsPowerShellScript(params: {
   appBaseUrl: string;
   localPort: number;
   bridgeToken: string;
 }): string {
   const safePort = Math.max(80, Math.min(65535, Math.round(params.localPort)));
-  const registerEndpoint = `${params.appBaseUrl}/api/gateway/register`;
-  const psScript = [
-    `$ErrorActionPreference = 'Stop'`,
-    `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12`,
-    `$Port = ${safePort}`,
-    `$Token = '${params.bridgeToken}'`,
-    `$Endpoint = '${registerEndpoint}'`,
-    `$BaseDir = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } elseif ($env:USERPROFILE) { $env:USERPROFILE } else { $PSScriptRoot }`,
-    `if (-not $BaseDir) { $BaseDir = '.' }`,
-    `$WorkDir = Join-Path $BaseDir 'RaporBridge'`,
-    `if (-not (Test-Path $WorkDir)) { New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null }`,
-    `$Exe = Join-Path $WorkDir 'cloudflared.exe'`,
-    `$SysCmd = Get-Command cloudflared -ErrorAction SilentlyContinue`,
-    `if ($SysCmd) { $Exe = $SysCmd.Source }`,
-    `if (-not (Test-Path $Exe)) {`,
-    `  Write-Host 'Mengunduh Cloudflare Tunnel (hanya pertama kali)...' -ForegroundColor Cyan`,
-    `  $Arch = if ([Environment]::Is64BitOperatingSystem) { 'amd64' } else { '386' }`,
-    `  $DlUrl = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-$Arch.exe"`,
-    `  Invoke-WebRequest -UseBasicParsing -Uri $DlUrl -OutFile $Exe`,
-    `}`,
-    `$LogOut = Join-Path $WorkDir 'tunnel-out.log'`,
-    `$LogErr = Join-Path $WorkDir 'tunnel-err.log'`,
-    `Remove-Item $LogOut, $LogErr -ErrorAction SilentlyContinue`,
-    `Write-Host ("Menghubungkan e-Rapor http://localhost:" + $Port + " ke Portal Guru...") -ForegroundColor Yellow`,
-    `$Proc = Start-Process -FilePath $Exe -ArgumentList @('tunnel','--no-autoupdate','--url',("http://localhost:" + $Port),'--http-host-header',("localhost:" + $Port)) -RedirectStandardOutput $LogOut -RedirectStandardError $LogErr -NoNewWindow -PassThru`,
-    `$TunnelUrl = $null`,
-    `for ($i = 0; $i -lt 45; $i++) {`,
-    `  Start-Sleep -Seconds 1`,
-    `  if (Test-Path $LogErr) {`,
-    `    $txt = Get-Content $LogErr -Raw -ErrorAction SilentlyContinue`,
-    `    if ($txt -match 'https://[a-z0-9-]+\\.trycloudflare\\.com') { $TunnelUrl = $Matches[0]; break }`,
-    `  }`,
-    `  if (Test-Path $LogOut) {`,
-    `    $txt2 = Get-Content $LogOut -Raw -ErrorAction SilentlyContinue`,
-    `    if ($txt2 -match 'https://[a-z0-9-]+\\.trycloudflare\\.com') { $TunnelUrl = $Matches[0]; break }`,
-    `  }`,
-    `}`,
-    `if (-not $TunnelUrl) {`,
-    `  Write-Host 'Gagal mendapatkan alamat tunnel. Pastikan koneksi internet laptop admin aktif.' -ForegroundColor Red`,
-    `  if (-not $Proc.HasExited) { Stop-Process -Id $Proc.Id -Force }`,
-    `  Read-Host 'Tekan Enter untuk keluar'`,
-    `  exit 1`,
-    `}`,
-    `function Send-Heartbeat {`,
-    `  $Body = @{ token = $Token; activeUrl = $TunnelUrl } | ConvertTo-Json -Compress`,
-    `  Invoke-RestMethod -UseBasicParsing -Method Post -Uri $Endpoint -ContentType 'application/json' -Body $Body | Out-Null`,
-    `}`,
-    `try {`,
-    `  Send-Heartbeat`,
-    `} catch {`,
-    `  Write-Host ("Gagal mendaftarkan URL ke portal: " + $_.Exception.Message) -ForegroundColor Red`,
-    `  Write-Host ("Salin URL tunnel ini secara manual ke Panel Admin: " + $TunnelUrl) -ForegroundColor Yellow`,
-    `  Read-Host 'Tekan Enter untuk keluar'`,
-    `  if (-not $Proc.HasExited) { Stop-Process -Id $Proc.Id -Force }`,
-    `  exit 1`,
-    `}`,
-    `Write-Host ''`,
-    `Write-Host '============================================================' -ForegroundColor Green`,
-    `Write-Host '  BERHASIL! SERVER e-RAPOR SUDAH ONLINE UNTUK SEMUA GURU' -ForegroundColor Green`,
-    `Write-Host '============================================================' -ForegroundColor Green`,
-    `Write-Host ("Tautan Tunnel Aktif : " + $TunnelUrl)`,
-    `Write-Host ("Portal Tetap Guru   : ${params.appBaseUrl}")`,
-    `Write-Host 'Jangan tutup jendela ini selama guru lain sedang menginput nilai.' -ForegroundColor Yellow`,
-    `while (-not $Proc.HasExited) {`,
-    `  Start-Sleep -Seconds 45`,
-    `  try { Send-Heartbeat } catch { Write-Host 'Menunggu koneksi ulang...' -ForegroundColor DarkYellow }`,
-    `}`,
-  ].join('\n');
-
-  const encodedPs = Buffer.from(psScript, 'utf16le').toString('base64');
+  const safeBaseUrl = params.appBaseUrl.replace(/'/g, '');
+  const safeToken = params.bridgeToken.replace(/[^a-f0-9]/gi, '');
+  const registerEndpoint = `${safeBaseUrl}/api/gateway/register`;
 
   return [
+    `$ErrorActionPreference = 'Stop'`,
+    `$ProgressPreference = 'SilentlyContinue'`,
+    `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12`,
+    `$Port = ${safePort}`,
+    `$Token = '${safeToken}'`,
+    `$Endpoint = '${registerEndpoint}'`,
+    `$Proc = $null`,
+    `try {`,
+    `  $BaseDir = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } elseif ($env:USERPROFILE) { $env:USERPROFILE } else { $PSScriptRoot }`,
+    `  if (-not $BaseDir) { $BaseDir = '.' }`,
+    `  $WorkDir = Join-Path $BaseDir 'RaporBridge'`,
+    `  if (-not (Test-Path $WorkDir)) { New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null }`,
+    `  $Exe = Join-Path $WorkDir 'cloudflared.exe'`,
+    `  $SysCmd = Get-Command cloudflared -ErrorAction SilentlyContinue`,
+    `  if ($SysCmd) { $Exe = $SysCmd.Source }`,
+    `  if (-not (Test-Path $Exe)) {`,
+    `    Write-Host 'Mengunduh Cloudflare Tunnel (hanya pertama kali, harap tunggu)...' -ForegroundColor Cyan`,
+    `    $Arch = if ([Environment]::Is64BitOperatingSystem) { 'amd64' } else { '386' }`,
+    `    $DlUrl = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-$Arch.exe"`,
+    `    Invoke-WebRequest -UseBasicParsing -Uri $DlUrl -OutFile $Exe`,
+    `  }`,
+    `  $LogOut = Join-Path $WorkDir 'tunnel-out.log'`,
+    `  $LogErr = Join-Path $WorkDir 'tunnel-err.log'`,
+    `  Remove-Item $LogOut, $LogErr -ErrorAction SilentlyContinue`,
+    `  Write-Host ("Menghubungkan e-Rapor http://localhost:" + $Port + " ke Portal Guru...") -ForegroundColor Yellow`,
+    `  $Proc = Start-Process -FilePath $Exe -ArgumentList @('tunnel','--no-autoupdate','--url',("http://localhost:" + $Port),'--http-host-header',("localhost:" + $Port)) -RedirectStandardOutput $LogOut -RedirectStandardError $LogErr -NoNewWindow -PassThru`,
+    `  $TunnelUrl = $null`,
+    `  for ($i = 0; $i -lt 45; $i++) {`,
+    `    Start-Sleep -Seconds 1`,
+    `    if (Test-Path $LogErr) {`,
+    `      $txt = Get-Content $LogErr -Raw -ErrorAction SilentlyContinue`,
+    `      if ($txt -match 'https://[a-z0-9-]+\\.trycloudflare\\.com') { $TunnelUrl = $Matches[0]; break }`,
+    `    }`,
+    `    if (Test-Path $LogOut) {`,
+    `      $txt2 = Get-Content $LogOut -Raw -ErrorAction SilentlyContinue`,
+    `      if ($txt2 -match 'https://[a-z0-9-]+\\.trycloudflare\\.com') { $TunnelUrl = $Matches[0]; break }`,
+    `    }`,
+    `    if ($Proc.HasExited) { break }`,
+    `  }`,
+    `  if (-not $TunnelUrl) {`,
+    `    Write-Host 'Gagal mendapatkan alamat tunnel. Pastikan koneksi internet laptop admin aktif dan tidak diblokir firewall.' -ForegroundColor Red`,
+    `    if (Test-Path $LogErr) { Get-Content $LogErr -Tail 8 -ErrorAction SilentlyContinue | Write-Host -ForegroundColor DarkGray }`,
+    `    if ($Proc -and -not $Proc.HasExited) { Stop-Process -Id $Proc.Id -Force }`,
+    `    Read-Host 'Tekan Enter untuk keluar'`,
+    `    exit 1`,
+    `  }`,
+    `  function Send-Heartbeat {`,
+    `    $Body = @{ token = $Token; activeUrl = $TunnelUrl } | ConvertTo-Json -Compress`,
+    `    Invoke-RestMethod -UseBasicParsing -Method Post -Uri $Endpoint -ContentType 'application/json' -Body $Body | Out-Null`,
+    `  }`,
+    `  try {`,
+    `    Send-Heartbeat`,
+    `  } catch {`,
+    `    Write-Host ("Gagal mendaftarkan URL ke portal: " + $_.Exception.Message) -ForegroundColor Red`,
+    `    Write-Host ("Salin URL tunnel ini secara manual ke Panel Admin Langkah 03: " + $TunnelUrl) -ForegroundColor Yellow`,
+    `    Read-Host 'Tekan Enter untuk keluar'`,
+    `    if ($Proc -and -not $Proc.HasExited) { Stop-Process -Id $Proc.Id -Force }`,
+    `    exit 1`,
+    `  }`,
+    `  Write-Host ''`,
+    `  Write-Host '============================================================' -ForegroundColor Green`,
+    `  Write-Host '  BERHASIL! SERVER e-RAPOR SUDAH ONLINE UNTUK SEMUA GURU' -ForegroundColor Green`,
+    `  Write-Host '============================================================' -ForegroundColor Green`,
+    `  Write-Host ("Tautan Tunnel Aktif : " + $TunnelUrl)`,
+    `  Write-Host ("Portal Tetap Guru   : ${safeBaseUrl}")`,
+    `  Write-Host 'Jangan tutup jendela ini selama guru lain sedang menginput nilai.' -ForegroundColor Yellow`,
+    `  while (-not $Proc.HasExited) {`,
+    `    Start-Sleep -Seconds 45`,
+    `    try { Send-Heartbeat } catch { Write-Host 'Menunggu koneksi ulang...' -ForegroundColor DarkYellow }`,
+    `  }`,
+    `} catch {`,
+    `  Write-Host ''`,
+    `  Write-Host ("[GAGAL] Terjadi kendala: " + $_.Exception.Message) -ForegroundColor Red`,
+    `  if ($Proc -and -not $Proc.HasExited) { Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue }`,
+    `  Read-Host 'Tekan Enter untuk keluar'`,
+    `  exit 1`,
+    `}`,
+  ].join('\r\n');
+}
+
+function buildWindowsLauncherBat(params: {
+  appBaseUrl: string;
+  localPort: number;
+  bridgeToken: string;
+}): { batContent: string; psContent: string } {
+  const safePort = Math.max(80, Math.min(65535, Math.round(params.localPort)));
+  const psContent = buildWindowsPowerShellScript(params);
+
+  const batContent = [
     '@echo off',
-    'title Penghubung e-Rapor Online (Port ' + safePort + ')',
+    'setlocal',
+    'set "OLD_PATH="',
+    'if defined PATH set "OLD_PATH=%PATH:"=%"',
+    'set "PATH=%SystemRoot%\\System32;%SystemRoot%;%SystemRoot%\\System32\\WindowsPowerShell\\v1.0;C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\WindowsPowerShell\\v1.0;%OLD_PATH%"',
+    'title Penghubung e-Rapor Online - Port ' + safePort,
     'echo Memulai penghubung aman e-Rapor ke Portal Guru...',
     'set "PS_EXE="',
     'if exist "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" set "PS_EXE=C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"',
     'if exist "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" set "PS_EXE=%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"',
     'if exist "%SystemRoot%\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe" set "PS_EXE=%SystemRoot%\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe"',
     'if exist "%ProgramFiles%\\PowerShell\\7\\pwsh.exe" set "PS_EXE=%ProgramFiles%\\PowerShell\\7\\pwsh.exe"',
-    'if "%PS_EXE%"=="" (',
-    '  where powershell >nul 2>&1 && set "PS_EXE=powershell"',
-    ')',
-    'if "%PS_EXE%"=="" (',
-    '  echo [GAGAL] Windows PowerShell tidak ditemukan di laptop ini.',
-    '  echo Silakan perbarui Windows PowerShell atau jalankan cloudflared secara manual.',
+    'if "%PS_EXE%"=="" set "PS_EXE=powershell"',
+    'set "BAT_SELF=%~f0"',
+    'set "TMP_DIR=%TEMP%"',
+    'if not defined TMP_DIR set "TMP_DIR=%~dp0"',
+    'set "PS_FILE=%TMP_DIR%\\rapor_bridge_%RANDOM%.ps1"',
+    '"%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -Command "$m=\'###PS_\'+\'BODY###\'; $c=[IO.File]::ReadAllText($env:BAT_SELF); $p=($c -split $m,2)[1]; [IO.File]::WriteAllText($env:PS_FILE,$p,[Text.Encoding]::UTF8)"',
+    'if not exist "%PS_FILE%" (',
+    '  echo [GAGAL] Tidak dapat menyiapkan skrip penghubung di laptop ini.',
+    '  echo Coba jalankan sebagai Administrator atau gunakan tombol Alternatif di Panel Admin.',
     '  pause',
     '  exit /b 1',
     ')',
-    `"%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedPs}`,
+    '"%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -File "%PS_FILE%"',
+    'set "RC=%ERRORLEVEL%"',
+    'del "%PS_FILE%" >nul 2>&1',
+    'if not "%RC%"=="0" (',
+    '  echo.',
+    '  echo Proses berhenti dengan kode %RC%.',
+    ')',
     'pause',
+    'exit /b %RC%',
+    '###PS_BODY###',
+    psContent,
     '',
   ].join('\r\n');
+
+  return { batContent, psContent };
 }
 
 async function startServer() {
@@ -448,16 +488,21 @@ async function startServer() {
     saveState(gatewayState);
 
     const appBaseUrl = resolvePublicBaseUrl(req);
-    const content = buildWindowsLauncherBat({
+    const { batContent, psContent } = buildWindowsLauncherBat({
       appBaseUrl,
       localPort: gatewayState.localPort,
       bridgeToken: rawToken,
     });
 
+    const manualCmd = `cloudflared tunnel --url http://localhost:${gatewayState.localPort} --http-host-header localhost:${gatewayState.localPort}`;
+
     res.json({
       ok: true,
       fileName: `Buka_Akses_eRapor_Port_${gatewayState.localPort}.bat`,
-      content,
+      content: batContent,
+      psFileName: `Buka_Akses_eRapor_Port_${gatewayState.localPort}.ps1`,
+      psContent,
+      manualCmd,
     });
   });
 
