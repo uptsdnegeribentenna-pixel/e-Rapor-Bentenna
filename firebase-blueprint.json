@@ -285,6 +285,21 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["schoolName", "localPort", "activeUrl", "updatedBy", "updatedAt"]
+    },
+    "SchoolPortal": {
+      "title": "SchoolPortal",
+      "description": "Per-school e-Rapor localhost gateway portal owned by a verified school operator.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "minLength": 3, "maxLength": 48, "pattern": "^[a-z0-9][a-z0-9\\-]{1,46}[a-z0-9]$" },
+        "schoolName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "localPort": { "type": "number" },
+        "activeUrl": { "type": "string", "minLength": 0, "maxLength": 220 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "schoolName", "localPort", "activeUrl", "ownerUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -335,6 +350,10 @@
     "/gatewayPublic/{configId}": {
       "schema": { "$ref": "#/entities/GatewayPublic" },
       "description": "Public gateway portal config and active tunnel URL managed by the school admin."
+    },
+    "/schoolPortals/{schoolId}": {
+      "schema": { "$ref": "#/entities/SchoolPortal" },
+      "description": "Self-service multi-school gateway portals keyed by school code/slug."
     }
   }
 }

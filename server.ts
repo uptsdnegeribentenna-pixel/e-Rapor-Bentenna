@@ -13,7 +13,7 @@ const SESSION_SECRET =
     ? process.env.SESSION_SECRET
     : crypto.randomBytes(32).toString('hex');
 
-interface GatewayState {
+interface SchoolGatewayRecord {
   schoolName: string;
   localPort: number;
   adminPinHash: string | null;
@@ -21,6 +21,10 @@ interface GatewayState {
   activeUrl: string | null;
   lastHeartbeatAt: string | null;
   updatedAt: string | null;
+}
+
+interface GatewayState extends SchoolGatewayRecord {
+  schools: Record<string, SchoolGatewayRecord>;
 }
 
 const DEFAULT_STATE: GatewayState = {
@@ -31,38 +35,63 @@ const DEFAULT_STATE: GatewayState = {
   activeUrl: null,
   lastHeartbeatAt: null,
   updatedAt: null,
+  schools: {},
 };
+
+function normalizeSchoolSlug(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned || cleaned === 'default') return null;
+  if (cleaned === 'main' || cleaned === 'admin' || cleaned === 'api') return null;
+  if (!/^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$/.test(cleaned)) return null;
+  return cleaned;
+}
+
+function sanitizeSchoolRecord(
+  parsed: Partial<SchoolGatewayRecord> | undefined,
+  fallbackName: string,
+): SchoolGatewayRecord {
+  return {
+    schoolName:
+      typeof parsed?.schoolName === 'string' && parsed.schoolName.trim()
+        ? parsed.schoolName.trim().slice(0, 120)
+        : fallbackName,
+    localPort:
+      typeof parsed?.localPort === 'number' &&
+      Number.isInteger(parsed.localPort) &&
+      parsed.localPort >= 80 &&
+      parsed.localPort <= 65535
+        ? parsed.localPort
+        : 8535,
+    adminPinHash: typeof parsed?.adminPinHash === 'string' ? parsed.adminPinHash : null,
+    bridgeTokenHash: typeof parsed?.bridgeTokenHash === 'string' ? parsed.bridgeTokenHash : null,
+    activeUrl: isValidPublicHttpsUrl(parsed?.activeUrl) ? parsed.activeUrl : null,
+    lastHeartbeatAt: typeof parsed?.lastHeartbeatAt === 'string' ? parsed.lastHeartbeatAt : null,
+    updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : null,
+  };
+}
 
 function loadState(): GatewayState {
   try {
     if (fs.existsSync(STATE_FILE)) {
       const raw = fs.readFileSync(STATE_FILE, 'utf8');
       const parsed = JSON.parse(raw) as Partial<GatewayState>;
-      return {
-        schoolName:
-          typeof parsed.schoolName === 'string' && parsed.schoolName.trim()
-            ? parsed.schoolName.trim().slice(0, 120)
-            : DEFAULT_STATE.schoolName,
-        localPort:
-          typeof parsed.localPort === 'number' &&
-          Number.isInteger(parsed.localPort) &&
-          parsed.localPort >= 80 &&
-          parsed.localPort <= 65535
-            ? parsed.localPort
-            : DEFAULT_STATE.localPort,
-        adminPinHash: typeof parsed.adminPinHash === 'string' ? parsed.adminPinHash : null,
-        bridgeTokenHash:
-          typeof parsed.bridgeTokenHash === 'string' ? parsed.bridgeTokenHash : null,
-        activeUrl: isValidPublicHttpsUrl(parsed.activeUrl) ? parsed.activeUrl : null,
-        lastHeartbeatAt:
-          typeof parsed.lastHeartbeatAt === 'string' ? parsed.lastHeartbeatAt : null,
-        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
-      };
+      const base = sanitizeSchoolRecord(parsed, DEFAULT_STATE.schoolName);
+      const schools: Record<string, SchoolGatewayRecord> = {};
+      if (parsed.schools && typeof parsed.schools === 'object') {
+        for (const [k, val] of Object.entries(parsed.schools)) {
+          const slug = normalizeSchoolSlug(k);
+          if (slug && val && typeof val === 'object') {
+            schools[slug] = sanitizeSchoolRecord(val, slug);
+          }
+        }
+      }
+      return { ...base, schools };
     }
   } catch (err) {
     console.error('Failed to read gateway state file:', err);
   }
-  return { ...DEFAULT_STATE };
+  return { ...DEFAULT_STATE, schools: {} };
 }
 
 function saveState(next: GatewayState): void {
@@ -74,8 +103,8 @@ function saveState(next: GatewayState): void {
 }
 
 let gatewayState: GatewayState = loadState();
-const activeSessions = new Map<string, number>(); // tokenHash -> expiresAtMs
-let cachedHealth: { url: string; online: boolean; checkedAt: number } | null = null;
+const activeSessions = new Map<string, { schoolScope: string; expiresAt: number }>();
+const cachedHealthMap = new Map<string, { url: string; online: boolean; checkedAt: number }>();
 
 function hashSecretScrypt(secret: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -130,7 +159,12 @@ function isEnvPasscodeConfigured(): boolean {
   return Boolean(process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim().length > 0);
 }
 
-function verifyAdminPasscode(passcode: string): boolean {
+function verifyAdminPasscode(passcode: string, schoolSlug: string | null): boolean {
+  if (schoolSlug) {
+    const rec = gatewayState.schools[schoolSlug];
+    if (!rec?.adminPinHash) return false;
+    return verifySecretScrypt(passcode, rec.adminPinHash);
+  }
   const envPass = process.env.ADMIN_PASSCODE?.trim();
   if (envPass && envPass.length > 0) {
     const a = sha256Hex(passcode);
@@ -143,38 +177,50 @@ function verifyAdminPasscode(passcode: string): boolean {
   return false;
 }
 
-function createAdminSession(): string {
+function createAdminSession(schoolScope: string): string {
   const rawToken = crypto
     .createHmac('sha256', SESSION_SECRET)
     .update(crypto.randomBytes(32))
     .digest('hex');
   const tokenHash = sha256Hex(rawToken);
-  activeSessions.set(tokenHash, Date.now() + 12 * 60 * 60 * 1000);
+  activeSessions.set(tokenHash, {
+    schoolScope,
+    expiresAt: Date.now() + 12 * 60 * 60 * 1000,
+  });
   return rawToken;
 }
 
-function requireAdmin(req: Request, res: Response, next: NextFunction): void {
+function resolveSessionScope(req: Request, res: Response): string | null {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
   if (!token) {
     res.status(401).json({ error: 'Sesi admin diperlukan.' });
-    return;
+    return null;
   }
   const tokenHash = sha256Hex(token);
-  const expiresAt = activeSessions.get(tokenHash);
-  if (!expiresAt || expiresAt < Date.now()) {
+  const sess = activeSessions.get(tokenHash);
+  if (!sess || sess.expiresAt < Date.now()) {
     activeSessions.delete(tokenHash);
     res.status(401).json({ error: 'Sesi admin telah kedaluwarsa. Silakan masuk kembali.' });
-    return;
+    return null;
   }
-  next();
+  const requestedSlug = normalizeSchoolSlug(
+    (req.body as { school?: unknown } | undefined)?.school ?? req.query.school,
+  );
+  const expectedScope = requestedSlug ?? '__root__';
+  if (sess.schoolScope !== expectedScope) {
+    res.status(403).json({ error: 'Sesi admin tidak berlaku untuk portal sekolah ini.' });
+    return null;
+  }
+  return sess.schoolScope;
 }
 
-async function checkTunnelHealth(url: string | null): Promise<boolean> {
+async function checkTunnelHealth(scopeKey: string, url: string | null): Promise<boolean> {
   if (!url || !isValidPublicHttpsUrl(url)) return false;
   const now = Date.now();
-  if (cachedHealth && cachedHealth.url === url && now - cachedHealth.checkedAt < 15_000) {
-    return cachedHealth.online;
+  const cached = cachedHealthMap.get(scopeKey);
+  if (cached && cached.url === url && now - cached.checkedAt < 15_000) {
+    return cached.online;
   }
   let online = false;
   try {
@@ -187,7 +233,7 @@ async function checkTunnelHealth(url: string | null): Promise<boolean> {
   } catch {
     online = false;
   }
-  cachedHealth = { url, online, checkedAt: now };
+  cachedHealthMap.set(scopeKey, { url, online, checkedAt: now });
   return online;
 }
 
@@ -384,11 +430,14 @@ function buildWindowsPowerShellScript(params: {
   appBaseUrl: string;
   localPort: number;
   bridgeToken: string;
+  schoolSlug?: string | null;
 }): string {
   const safePort = Math.max(80, Math.min(65535, Math.round(params.localPort)));
   const safeBaseUrl = params.appBaseUrl.replace(/'/g, '');
   const safeToken = params.bridgeToken.replace(/[^a-f0-9]/gi, '');
+  const safeSlug = params.schoolSlug ? params.schoolSlug.replace(/[^a-z0-9-]/gi, '') : '';
   const registerEndpoint = `${safeBaseUrl}/api/gateway/register`;
+  const portalLabel = safeSlug ? `${safeBaseUrl}/?sekolah=${safeSlug}` : safeBaseUrl;
 
   return [
     `$ErrorActionPreference = 'Stop'`,
@@ -396,6 +445,7 @@ function buildWindowsPowerShellScript(params: {
     `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12`,
     `$Port = ${safePort}`,
     `$Token = '${safeToken}'`,
+    `$SchoolSlug = '${safeSlug}'`,
     `$Endpoint = '${registerEndpoint}'`,
     `$Proc = $null`,
     `$ProxyActive = $false`,
@@ -456,7 +506,9 @@ function buildWindowsPowerShellScript(params: {
     `  }`,
     `  if ($ProxyActive) { [RaporHtmlProxy]::TunnelBase = $TunnelUrl }`,
     `  function Send-Heartbeat {`,
-    `    $Body = @{ token = $Token; activeUrl = $TunnelUrl } | ConvertTo-Json -Compress`,
+    `    $Payload = @{ token = $Token; activeUrl = $TunnelUrl }`,
+    `    if ($SchoolSlug) { $Payload.school = $SchoolSlug }`,
+    `    $Body = $Payload | ConvertTo-Json -Compress`,
     `    Invoke-RestMethod -UseBasicParsing -Method Post -Uri $Endpoint -ContentType 'application/json' -Body $Body | Out-Null`,
     `  }`,
     `  try {`,
@@ -473,7 +525,7 @@ function buildWindowsPowerShellScript(params: {
     `  Write-Host '  BERHASIL! SERVER e-RAPOR SUDAH ONLINE UNTUK SEMUA GURU' -ForegroundColor Green`,
     `  Write-Host '============================================================' -ForegroundColor Green`,
     `  Write-Host ("Tautan Tunnel Aktif : " + $TunnelUrl)`,
-    `  Write-Host ("Portal Tetap Guru   : ${safeBaseUrl}")`,
+    `  Write-Host ("Portal Tetap Guru   : ${portalLabel}")`,
     `  Write-Host 'Jangan tutup jendela ini selama guru lain sedang menginput nilai.' -ForegroundColor Yellow`,
     `  while (-not $Proc.HasExited) {`,
     `    Start-Sleep -Seconds 45`,
@@ -495,6 +547,7 @@ function buildWindowsLauncherBat(params: {
   appBaseUrl: string;
   localPort: number;
   bridgeToken: string;
+  schoolSlug?: string | null;
 }): { batContent: string; psContent: string } {
   const safePort = Math.max(80, Math.min(65535, Math.round(params.localPort)));
   const psContent = buildWindowsPowerShellScript(params);
@@ -546,9 +599,53 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '32kb' }));
 
-  app.get('/api/gateway/status', async (_req: Request, res: Response) => {
-    const online = await checkTunnelHealth(gatewayState.activeUrl);
+  app.get('/api/gateway/status', async (req: Request, res: Response) => {
+    const rawSchool = typeof req.query.school === 'string' ? req.query.school : '';
+    const schoolSlug = normalizeSchoolSlug(rawSchool);
+    if (rawSchool && !schoolSlug) {
+      res.status(400).json({ error: 'Kode sekolah tidak valid.' });
+      return;
+    }
+
+    if (schoolSlug) {
+      const rec = gatewayState.schools[schoolSlug];
+      if (!rec) {
+        res.json({
+          exists: false,
+          schoolSlug,
+          adminClaimed: false,
+          envPasscodeActive: false,
+          schoolName: '',
+          localPort: 8535,
+          activeUrl: null,
+          online: false,
+          hasLauncher: false,
+          lastHeartbeatAt: null,
+          updatedAt: null,
+        });
+        return;
+      }
+      const online = await checkTunnelHealth(schoolSlug, rec.activeUrl);
+      res.json({
+        exists: true,
+        schoolSlug,
+        adminClaimed: Boolean(rec.adminPinHash),
+        envPasscodeActive: false,
+        schoolName: rec.schoolName,
+        localPort: rec.localPort,
+        activeUrl: rec.activeUrl,
+        online,
+        hasLauncher: Boolean(rec.bridgeTokenHash),
+        lastHeartbeatAt: rec.lastHeartbeatAt,
+        updatedAt: rec.updatedAt,
+      });
+      return;
+    }
+
+    const online = await checkTunnelHealth('__root__', gatewayState.activeUrl);
     res.json({
+      exists: true,
+      schoolSlug: null,
       adminClaimed: Boolean(gatewayState.adminPinHash),
       envPasscodeActive: isEnvPasscodeConfigured(),
       schoolName: gatewayState.schoolName,
@@ -561,7 +658,64 @@ async function startServer() {
     });
   });
 
+  app.post('/api/gateway/register-school', (req: Request, res: Response) => {
+    const body = req.body as {
+      schoolSlug?: unknown;
+      schoolName?: unknown;
+      localPort?: unknown;
+      passcode?: unknown;
+    };
+    const slug = normalizeSchoolSlug(body.schoolSlug);
+    if (!slug) {
+      res.status(400).json({
+        error:
+          'Kode URL sekolah harus 3-48 karakter huruf kecil, angka, atau tanda hubung (contoh: 40301234 atau sdn-01-contoh).',
+      });
+      return;
+    }
+    if (gatewayState.schools[slug]) {
+      res.status(409).json({
+        error: 'Kode URL sekolah ini sudah terdaftar. Gunakan kode lain atau masuk lewat Panel Admin sekolah tersebut.',
+      });
+      return;
+    }
+    const schoolName = typeof body.schoolName === 'string' ? body.schoolName.trim().slice(0, 120) : '';
+    if (schoolName.length < 2) {
+      res.status(400).json({ error: 'Nama sekolah minimal 2 karakter.' });
+      return;
+    }
+    const portNum = Number(body.localPort ?? 8535);
+    if (!Number.isInteger(portNum) || portNum < 80 || portNum > 65535) {
+      res.status(400).json({ error: 'Nomor port lokal harus antara 80 sampai 65535.' });
+      return;
+    }
+    const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+    if (passcode.length < 4 || passcode.length > 64) {
+      res.status(400).json({ error: 'PIN / Kata sandi admin harus 4 hingga 64 karakter.' });
+      return;
+    }
+
+    gatewayState.schools[slug] = {
+      schoolName,
+      localPort: portNum,
+      adminPinHash: hashSecretScrypt(passcode),
+      bridgeTokenHash: null,
+      activeUrl: null,
+      lastHeartbeatAt: null,
+      updatedAt: new Date().toISOString(),
+    };
+    saveState(gatewayState);
+
+    const sessionToken = createAdminSession(slug);
+    res.json({ ok: true, schoolSlug: slug, sessionToken });
+  });
+
   app.post('/api/gateway/claim-admin', (req: Request, res: Response) => {
+    const body = req.body as {
+      passcode?: unknown;
+      schoolName?: unknown;
+      localPort?: unknown;
+    };
     if (isEnvPasscodeConfigured() || gatewayState.adminPinHash) {
       res.status(409).json({
         error: 'PIN Admin sudah ditetapkan sebelumnya. Gunakan halaman masuk Admin.',
@@ -569,11 +723,6 @@ async function startServer() {
       return;
     }
 
-    const body = req.body as {
-      passcode?: unknown;
-      schoolName?: unknown;
-      localPort?: unknown;
-    };
     const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
     if (passcode.length < 4 || passcode.length > 64) {
       res.status(400).json({ error: 'PIN / Kata sandi admin harus 4 hingga 64 karakter.' });
@@ -598,55 +747,71 @@ async function startServer() {
     };
     saveState(gatewayState);
 
-    const sessionToken = createAdminSession();
+    const sessionToken = createAdminSession('__root__');
     res.json({ ok: true, sessionToken });
   });
 
   app.post('/api/gateway/login', (req: Request, res: Response) => {
-    const body = req.body as { passcode?: unknown };
+    const body = req.body as { passcode?: unknown; school?: unknown };
+    const schoolSlug = normalizeSchoolSlug(body.school);
     const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
-    if (!passcode || !verifyAdminPasscode(passcode)) {
+    if (!passcode || !verifyAdminPasscode(passcode, schoolSlug)) {
       res.status(401).json({ error: 'PIN / Kata sandi admin tidak sesuai.' });
       return;
     }
-    const sessionToken = createAdminSession();
+    const sessionToken = createAdminSession(schoolSlug ?? '__root__');
     res.json({ ok: true, sessionToken });
   });
 
-  app.post('/api/gateway/settings', requireAdmin, (req: Request, res: Response) => {
+  app.post('/api/gateway/settings', (req: Request, res: Response) => {
+    const scope = resolveSessionScope(req, res);
+    if (!scope) return;
+
     const body = req.body as { schoolName?: unknown; localPort?: unknown };
+    const target: SchoolGatewayRecord =
+      scope === '__root__' ? gatewayState : gatewayState.schools[scope];
+    if (!target) {
+      res.status(404).json({ error: 'Portal sekolah tidak ditemukan.' });
+      return;
+    }
+
     const schoolName =
       typeof body.schoolName === 'string' && body.schoolName.trim().length >= 2
         ? body.schoolName.trim().slice(0, 120)
-        : gatewayState.schoolName;
-    const portNum = Number(body.localPort ?? gatewayState.localPort);
+        : target.schoolName;
+    const portNum = Number(body.localPort ?? target.localPort);
     if (!Number.isInteger(portNum) || portNum < 80 || portNum > 65535) {
       res.status(400).json({ error: 'Nomor port lokal harus antara 80 sampai 65535.' });
       return;
     }
-    gatewayState = {
-      ...gatewayState,
-      schoolName,
-      localPort: portNum,
-      updatedAt: new Date().toISOString(),
-    };
+
+    target.schoolName = schoolName;
+    target.localPort = portNum;
+    target.updatedAt = new Date().toISOString();
     saveState(gatewayState);
     res.json({
       ok: true,
-      schoolName: gatewayState.schoolName,
-      localPort: gatewayState.localPort,
+      schoolName: target.schoolName,
+      localPort: target.localPort,
     });
   });
 
-  app.post('/api/gateway/manual-url', requireAdmin, async (req: Request, res: Response) => {
+  app.post('/api/gateway/manual-url', async (req: Request, res: Response) => {
+    const scope = resolveSessionScope(req, res);
+    if (!scope) return;
+
+    const target: SchoolGatewayRecord =
+      scope === '__root__' ? gatewayState : gatewayState.schools[scope];
+    if (!target) {
+      res.status(404).json({ error: 'Portal sekolah tidak ditemukan.' });
+      return;
+    }
+
     const body = req.body as { activeUrl?: unknown };
     if (body.activeUrl === null || body.activeUrl === '') {
-      gatewayState = {
-        ...gatewayState,
-        activeUrl: null,
-        updatedAt: new Date().toISOString(),
-      };
-      cachedHealth = null;
+      target.activeUrl = null;
+      target.updatedAt = new Date().toISOString();
+      cachedHealthMap.delete(scope);
       saveState(gatewayState);
       res.json({ ok: true, activeUrl: null, online: false });
       return;
@@ -661,54 +826,67 @@ async function startServer() {
     }
 
     const cleanUrl = body.activeUrl.trim().replace(/\/+$/, '');
-    gatewayState = {
-      ...gatewayState,
-      activeUrl: cleanUrl,
-      lastHeartbeatAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    cachedHealth = null;
+    target.activeUrl = cleanUrl;
+    target.lastHeartbeatAt = new Date().toISOString();
+    target.updatedAt = new Date().toISOString();
+    cachedHealthMap.delete(scope);
     saveState(gatewayState);
-    const online = await checkTunnelHealth(cleanUrl);
+    const online = await checkTunnelHealth(scope, cleanUrl);
     res.json({ ok: true, activeUrl: cleanUrl, online });
   });
 
-  app.post('/api/gateway/create-launcher', requireAdmin, (req: Request, res: Response) => {
+  app.post('/api/gateway/create-launcher', (req: Request, res: Response) => {
+    const scope = resolveSessionScope(req, res);
+    if (!scope) return;
+
+    const target: SchoolGatewayRecord =
+      scope === '__root__' ? gatewayState : gatewayState.schools[scope];
+    if (!target) {
+      res.status(404).json({ error: 'Portal sekolah tidak ditemukan.' });
+      return;
+    }
+
     const rawToken = crypto.randomBytes(32).toString('hex');
-    gatewayState = {
-      ...gatewayState,
-      bridgeTokenHash: sha256Hex(rawToken),
-      updatedAt: new Date().toISOString(),
-    };
+    target.bridgeTokenHash = sha256Hex(rawToken);
+    target.updatedAt = new Date().toISOString();
     saveState(gatewayState);
 
     const appBaseUrl = resolvePublicBaseUrl(req);
+    const schoolSlug = scope === '__root__' ? null : scope;
     const { batContent, psContent } = buildWindowsLauncherBat({
       appBaseUrl,
-      localPort: gatewayState.localPort,
+      localPort: target.localPort,
       bridgeToken: rawToken,
+      schoolSlug,
     });
 
-    const manualCmd = `cloudflared tunnel --url http://localhost:${gatewayState.localPort} --http-host-header localhost:${gatewayState.localPort}`;
+    const manualCmd = `cloudflared tunnel --url http://localhost:${target.localPort} --http-host-header localhost:${target.localPort}`;
+    const suffix = schoolSlug ? `_${schoolSlug}` : '';
 
     res.json({
       ok: true,
-      fileName: `Buka_Akses_eRapor_Port_${gatewayState.localPort}.bat`,
+      fileName: `Buka_Akses_eRapor_Port_${target.localPort}${suffix}.bat`,
       content: batContent,
-      psFileName: `Buka_Akses_eRapor_Port_${gatewayState.localPort}.ps1`,
+      psFileName: `Buka_Akses_eRapor_Port_${target.localPort}${suffix}.ps1`,
       psContent,
       manualCmd,
     });
   });
 
   app.post('/api/gateway/register', (req: Request, res: Response) => {
-    const body = req.body as { token?: unknown; activeUrl?: unknown };
+    const body = req.body as { token?: unknown; activeUrl?: unknown; school?: unknown };
+    const schoolSlug = normalizeSchoolSlug(body.school);
+    const scope = schoolSlug ?? '__root__';
+    const target: SchoolGatewayRecord | undefined = schoolSlug
+      ? gatewayState.schools[schoolSlug]
+      : gatewayState;
+
     const token = typeof body.token === 'string' ? body.token.trim() : '';
-    if (!token || !gatewayState.bridgeTokenHash) {
+    if (!target || !token || !target.bridgeTokenHash) {
       res.status(401).json({ error: 'Token bridge tidak valid.' });
       return;
     }
-    if (!timingSafeHexEqual(sha256Hex(token), gatewayState.bridgeTokenHash)) {
+    if (!timingSafeHexEqual(sha256Hex(token), target.bridgeTokenHash)) {
       res.status(401).json({ error: 'Token bridge ditolak.' });
       return;
     }
@@ -718,13 +896,10 @@ async function startServer() {
     }
 
     const cleanUrl = body.activeUrl.trim().replace(/\/+$/, '');
-    gatewayState = {
-      ...gatewayState,
-      activeUrl: cleanUrl,
-      lastHeartbeatAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    cachedHealth = null;
+    target.activeUrl = cleanUrl;
+    target.lastHeartbeatAt = new Date().toISOString();
+    target.updatedAt = new Date().toISOString();
+    cachedHealthMap.delete(scope);
     saveState(gatewayState);
     res.json({ ok: true, activeUrl: cleanUrl });
   });

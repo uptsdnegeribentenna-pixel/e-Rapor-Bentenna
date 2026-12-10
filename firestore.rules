@@ -343,6 +343,29 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSchoolSlug(id) {
+      return id is string
+        && id.size() >= 3
+        && id.size() <= 48
+        && id.matches('^[a-z0-9][a-z0-9\\-]{1,46}[a-z0-9]$')
+        && id != 'main'
+        && id != 'admin'
+        && id != 'api';
+    }
+
+    function isValidSchoolPortal(data) {
+      return data.keys().hasAll(['schoolId', 'schoolName', 'localPort', 'activeUrl', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['schoolId', 'schoolName', 'localPort', 'activeUrl', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidSchoolSlug(data.schoolId)
+        && isValidString(data.schoolName, 2, 140)
+        && data.localPort is number && data.localPort >= 80 && data.localPort <= 65535
+        && data.activeUrl is string && data.activeUrl.size() <= 220
+        && (data.activeUrl == '' || data.activeUrl.matches('^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]+)?(/.*)?$'))
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // Collection Rules
     // ---------------------------------------------------------
@@ -729,6 +752,29 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && isAdmin();
       allow delete: if false;
+    }
+
+    match /schoolPortals/{schoolId} {
+      allow get: if isValidSchoolSlug(schoolId);
+      allow list: if isVerifiedEmail() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedEmail()
+        && isValidSchoolSlug(schoolId)
+        && isValidSchoolPortal(incoming())
+        && incoming().schoolId == schoolId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedEmail()
+        && isValidSchoolSlug(schoolId)
+        && isValidSchoolPortal(incoming())
+        && incoming().schoolId == existing().schoolId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().ownerUid == request.auth.uid;
+      allow delete: if isVerifiedEmail()
+        && isValidSchoolSlug(schoolId)
+        && existing().ownerUid == request.auth.uid;
     }
   }
 }

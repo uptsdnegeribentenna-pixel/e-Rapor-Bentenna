@@ -18,6 +18,22 @@ export function isValidPublicHttpsUrl(raw: unknown): raw is string {
   }
 }
 
+export function normalizeSchoolSlug(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+}
+
+export function isValidSchoolSlug(slug: string): boolean {
+  if (!slug || slug.length < 3 || slug.length > 48) return false;
+  if (slug === 'main' || slug === 'admin' || slug === 'api' || slug === 'default') return false;
+  return /^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$/.test(slug);
+}
+
 export const RAPOR_PROXY_CSHARP = [
   `using System;`,
   `using System.IO;`,
@@ -193,13 +209,17 @@ export const RAPOR_PROXY_CSHARP = [
   `}`,
 ].join('\r\n');
 
-export function buildStandaloneWindowsLauncher(localPort: number): {
+export function buildStandaloneWindowsLauncher(
+  localPort: number,
+  schoolSlug?: string | null,
+): {
   batName: string;
   batContent: string;
   psName: string;
   psContent: string;
 } {
   const safePort = Math.max(80, Math.min(65535, Math.round(localPort)));
+  const safeSlug = schoolSlug ? normalizeSchoolSlug(schoolSlug) : '';
 
   const psContent = [
     `$ErrorActionPreference = 'Stop'`,
@@ -323,10 +343,11 @@ export function buildStandaloneWindowsLauncher(localPort: number): {
     '',
   ].join('\r\n');
 
+  const suffix = safeSlug ? `_${safeSlug}` : '';
   return {
-    batName: `Buka_Akses_eRapor_Port_${safePort}.bat`,
+    batName: `Buka_Akses_eRapor_Port_${safePort}${suffix}.bat`,
     batContent,
-    psName: `Buka_Akses_eRapor_Port_${safePort}.ps1`,
+    psName: `Buka_Akses_eRapor_Port_${safePort}${suffix}.ps1`,
     psContent,
   };
 }
